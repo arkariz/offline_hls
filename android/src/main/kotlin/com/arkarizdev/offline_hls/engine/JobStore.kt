@@ -123,6 +123,23 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
         st
     }
 
+    /**
+     * Sets every waiting job (queued or waitingNetwork) to [phase], the idle
+     * phase for the current network. Does not bump the generation: a worker
+     * that has just claimed the job keeps it. Returns how many changed.
+     */
+    fun refreshIdle(phase: HlsJobPhase): Int = synchronized(lock) {
+        require(phase in IDLE) { "not an idle phase: $phase" }
+        var changed = 0
+        for (st in listStatuses()) {
+            if (st.phase in IDLE && st.phase != phase) {
+                put(st.id, st.copy(phase = phase), persist = true)
+                changed++
+            }
+        }
+        changed
+    }
+
     /** Deletes everything without emitting. */
     fun remove(id: String) = synchronized(lock) {
         bump(id)
@@ -178,6 +195,8 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
     companion object {
         const val STREAM_FILE = "stream.bin"
 
+        /** Phases of a job that waits for a worker. */
+        val IDLE = setOf(HlsJobPhase.QUEUED, HlsJobPhase.WAITING_NETWORK)
         val ACTIVE = setOf(HlsJobPhase.QUEUED, HlsJobPhase.WAITING_NETWORK, HlsJobPhase.DOWNLOADING, HlsJobPhase.MUXING)
 
         fun keyOf(id: String): String =

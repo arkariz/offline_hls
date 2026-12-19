@@ -174,4 +174,36 @@ class JobStoreTest {
         val f = HlsJobStatus("a", HlsJobPhase.FAILED, 5, null, false, "url_expired", null)
         assertEquals(f, JobStore.statusFromJson(JobStore.statusToJson(f)))
     }
+
+    @Test
+    fun refreshIdleMovesOnlyWaitingJobs() {
+        store.begin(JobSpec("q", "http://x/q.m3u8", emptyMap(), "/tmp/q.mp4"), HlsJobPhase.QUEUED)
+        store.begin(JobSpec("p", "http://x/p.m3u8", emptyMap(), "/tmp/p.mp4"))
+        store.pause("p")
+        store.begin(JobSpec("d", "http://x/d.m3u8", emptyMap(), "/tmp/d.mp4"))
+        val t = store.claim("d")!!
+        store.write("d", t, store.statusOf("d")!!.copy(phase = HlsJobPhase.DOWNLOADING), persist = true)
+        events.clear()
+
+        assertEquals(1, store.refreshIdle(HlsJobPhase.WAITING_NETWORK))
+        assertEquals(HlsJobPhase.WAITING_NETWORK, store.statusOf("q")!!.phase)
+        assertEquals(HlsJobPhase.PAUSED, store.statusOf("p")!!.phase)
+        assertEquals(HlsJobPhase.DOWNLOADING, store.statusOf("d")!!.phase)
+        assertEquals(listOf("q" to HlsJobPhase.WAITING_NETWORK), events.map { it.id to it.phase })
+        // Persisted: a new store (a new process) reads the same phase.
+        assertEquals(HlsJobPhase.WAITING_NETWORK, JobStore(root).statusOf("q")!!.phase)
+
+        assertEquals(0, store.refreshIdle(HlsJobPhase.WAITING_NETWORK))
+        assertEquals(1, store.refreshIdle(HlsJobPhase.QUEUED))
+        assertEquals(HlsJobPhase.QUEUED, store.statusOf("q")!!.phase)
+    }
+
+    @Test
+    fun refreshIdleKeepsAClaimingWorker() {
+        store.begin(JobSpec("q", "http://x/q.m3u8", emptyMap(), "/tmp/q.mp4"))
+        val t = store.claim("q")!!
+        store.refreshIdle(HlsJobPhase.WAITING_NETWORK)
+        assertTrue(store.isCurrent("q", t))
+        assertTrue(store.write("q", t, store.statusOf("q")!!.copy(phase = HlsJobPhase.DOWNLOADING), persist = true))
+    }
 }

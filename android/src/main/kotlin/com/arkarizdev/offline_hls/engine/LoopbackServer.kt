@@ -20,7 +20,8 @@ import java.util.concurrent.RejectedExecutionException
  * Every URL carries a random 128-bit token that lives as long as the server
  * does: `/<token>/<assetKey>/index.m3u8`, `.../seg-<n>.ts`, `.../key`, where
  * `<assetKey>` is the SHA-256 of the asset id in hex (see [urlFor]). Anything
- * else is a 404. An expired asset answers 410 and its directory is deleted.
+ * else is a 404. An expired asset answers 410; its files are deleted and a
+ * marker stays, so it keeps answering 410 until the app removes the asset.
  *
  * It listens on the loopback interface only, answers GET only, and does not
  * decode percent-escapes, so `..` and `%2e%2e` never match a route.
@@ -94,9 +95,12 @@ class LoopbackServer(
         val (givenToken, key, name) = m.destructured
         if (!MessageDigest.isEqual(givenToken.toByteArray(Charsets.US_ASCII), tokenBytes)) return plain(out, 404, "Not Found")
         val dir = store.dirByKey(key) ?: return plain(out, 404, "Not Found")
-        val asset = store.read(dir) ?: return plain(out, 404, "Not Found")
+        // Checked again after each lookup: another request may expire the asset meanwhile.
+        fun missing() = if (store.isTombstone(dir)) plain(out, 410, "Gone") else plain(out, 404, "Not Found")
+        if (store.isTombstone(dir)) return plain(out, 410, "Gone")
+        val asset = store.read(dir) ?: return missing()
         if (asset.isExpired(clock())) {
-            dir.deleteRecursively()
+            store.expireDir(dir)
             return plain(out, 410, "Gone")
         }
         when {
@@ -112,7 +116,7 @@ class LoopbackServer(
             else -> {
                 val n = name.removePrefix("seg-").removeSuffix(".ts").toIntOrNull()
                 val f = if (n != null && n in asset.sizes.indices) AssetStore.segmentFile(dir, n) else null
-                if (f == null || !f.isFile) return plain(out, 404, "Not Found")
+                if (f == null || !f.isFile) return missing()
                 file(out, f)
             }
         }

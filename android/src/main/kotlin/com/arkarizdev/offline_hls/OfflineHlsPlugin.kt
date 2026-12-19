@@ -13,6 +13,7 @@ import com.arkarizdev.offline_hls.engine.AssetStore
 import com.arkarizdev.offline_hls.engine.DownloadWorker
 import com.arkarizdev.offline_hls.engine.EngineRuntime
 import com.arkarizdev.offline_hls.engine.JobEvents
+import com.arkarizdev.offline_hls.engine.NetworkWatcher
 import com.arkarizdev.offline_hls.engine.JobKind
 import com.arkarizdev.offline_hls.engine.JobSpec
 import com.arkarizdev.offline_hls.engine.JobStore
@@ -26,14 +27,19 @@ import kotlinx.coroutines.flow.Flow
 /** Flutter entry point: implements the Pigeon host API on top of WorkManager and the [JobStore]. */
 class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
     private var app: Context? = null
+    private var watcher: NetworkWatcher? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         app = binding.applicationContext
         OfflineHlsHostApi.setUp(binding.binaryMessenger, this)
+        // While the app runs, waiting jobs show queued or waitingNetwork as the network changes.
+        watcher = NetworkWatcher(binding.applicationContext) { store.refreshIdle(it) }.also { it.start() }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         OfflineHlsHostApi.setUp(binding.binaryMessenger, null)
+        watcher?.stop()
+        watcher = null
         stopPlayback()
         app = null
     }
@@ -112,7 +118,7 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
             AssetState.MISSING -> throw FlutterError("asset_not_found", "No asset with id '$id'.", null)
             AssetState.INCOMPLETE -> throw FlutterError("asset_incomplete", "Asset '$id' is still downloading or failed.", null)
             AssetState.EXPIRED -> {
-                assetStore.remove(id)
+                assetStore.expire(id)
                 throw FlutterError("asset_expired", "Asset '$id' has expired and was deleted.", null)
             }
             AssetState.READY -> Unit

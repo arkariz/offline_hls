@@ -22,8 +22,12 @@
 - Device checks repeated on a Xiaomi POCO F4 (Android 14) and an Android 10
   emulator, including a process kill on a release build; results in
   `tool/device_checks.md`.
-- Documented: after an expiry during playback the player's retry gets 404, so
-  the app sees `assetNotFound`.
+- An expired asset leaves an `expired` marker when its files are deleted, so a
+  player's retry gets 410 again (it got 404) and a later `playbackUrl()` throws
+  `asset_expired` (it threw `asset_not_found`). `removeAsset` clears the marker.
+- A waiting job's phase now follows the network while the app runs: it shows
+  `waitingNetwork` during an outage even if the worker was stopped while
+  another network was still up (seen on a phone with mobile data).
 - `tool/bench/run_bench.sh` now runs the benchmark; first results in
   `tool/bench/README.md`.
 

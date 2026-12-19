@@ -77,6 +77,7 @@ class AssetStore(
     fun state(id: String): AssetState {
         val dir = dir(id)
         if (!dir.isDirectory) return AssetState.MISSING
+        if (isTombstone(dir)) return AssetState.EXPIRED
         val asset = read(dir) ?: return AssetState.INCOMPLETE
         return if (asset.isExpired(clock())) AssetState.EXPIRED else AssetState.READY
     }
@@ -85,9 +86,26 @@ class AssetStore(
 
     fun list(): List<Asset> = (root.listFiles { f -> f.isDirectory } ?: emptyArray()).mapNotNull { read(it) }
 
+    /** Deletes the asset and every trace of it. */
     fun remove(id: String) {
         dir(id).deleteRecursively()
     }
+
+    /**
+     * Deletes an expired asset's files but leaves a marker, so later requests
+     * still see it as expired (410, `asset_expired`) rather than missing.
+     * [remove] clears the marker.
+     */
+    fun expire(id: String) = expireDir(dir(id))
+
+    fun expireDir(dir: File) {
+        // Marker first: a request that arrives while the files are going sees 410, never 404.
+        dir.mkdirs()
+        File(dir, EXPIRED_FILE).writeBytes(ByteArray(0))
+        dir.listFiles { f -> f.name != EXPIRED_FILE }?.forEach { it.deleteRecursively() }
+    }
+
+    fun isTombstone(dir: File): Boolean = File(dir, EXPIRED_FILE).isFile
 
     /** The plaintext content key. Kept in memory only for as long as the caller holds it. */
     fun contentKey(asset: Asset): ByteArray = wrapper.unwrap(asset.wrappedKey)
@@ -96,6 +114,8 @@ class AssetStore(
 
     companion object {
         const val ASSET_FILE = "asset.json"
+        /** Marker left by [expire]: the asset existed and expired. */
+        const val EXPIRED_FILE = "expired"
         private val KEY_PATTERN = Regex("[0-9a-f]{64}")
 
         fun segmentFile(dir: File, index: Int) = File(dir, "seg-$index.ts.enc")

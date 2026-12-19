@@ -254,10 +254,39 @@ class EncryptedHlsTest {
         now += 5_000
         assertEquals(AssetState.EXPIRED, assets.state("a1"))
         assertEquals(410, get(url).first)
-        assertFalse(assets.dir("a1").exists())
+        // Only the marker is left: no segments, no wrapped key.
+        assertEquals(listOf(AssetStore.EXPIRED_FILE), assets.dir("a1").list()!!.toList())
+        assertEquals(AssetState.EXPIRED, assets.state("a1"))
+        assertTrue(assets.list().none { it.id == "a1" })
+        // A player that retries (ExoPlayer does) still gets 410, not 404.
+        assertEquals(410, get(url).first)
+        assertEquals(410, get(url.replace("index.m3u8", "seg-0.ts")).first)
+        // removeAsset clears the marker; then the id is unknown.
+        assets.remove("a1")
         assertEquals(AssetState.MISSING, assets.state("a1"))
-        // Gone is not 404 only while the asset still existed; afterwards nothing is there.
         assertEquals(404, get(url).first)
+    }
+
+    @Test(timeout = 60_000)
+    fun expiringFromPlaybackUrlLeavesTheSameMarker() {
+        save(expiresInMs = 5_000)
+        now += 5_000
+        assertEquals(AssetState.EXPIRED, assets.state("a1"))
+        assets.expire("a1")
+        assets.expire("a1") // idempotent: playbackUrl may be called again
+        assertEquals(AssetState.EXPIRED, assets.state("a1"))
+        assertEquals(410, get(serve().urlFor("a1")).first)
+    }
+
+    @Test(timeout = 60_000)
+    fun savingAgainReplacesTheMarker() {
+        save(expiresInMs = 5_000)
+        now += 5_000
+        assets.expire("a1")
+        assets.remove("a1") // what saveEncrypted does for a finished or unknown job
+        save()
+        assertEquals(AssetState.READY, assets.state("a1"))
+        assertEquals(200, get(serve().urlFor("a1")).first)
     }
 
     @Test(timeout = 60_000)

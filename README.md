@@ -88,7 +88,9 @@ generated playlist with `#EXT-X-KEY` pointing at the server's `key` URL.
 
 The playback server listens on `127.0.0.1` only, answers GET only, and every
 URL carries a random per-session token (wrong token: 404). An expired asset
-answers 410 and its files are deleted.
+answers 410 and its files are deleted; a small marker stays, so it keeps
+answering 410 and `playbackUrl()` keeps throwing `assetExpired` until you call
+`removeAsset` (or save the same id again).
 
 **Your app must allow cleartext HTTP to `127.0.0.1`**, because Android blocks
 it by default. Add a network security config such as the one in
@@ -102,11 +104,6 @@ process, a `ProxySelector` that connects to loopback addresses directly and
 leaves every other host to the selector that was there before. A player that
 does not use `ProxySelector` (for example a Cronet-based data source) is not
 covered.
-
-**Expiry during playback.** The first request after an asset expires gets 410
-and deletes the files; a player that retries then gets 404. After an expiry
-in the middle of playback the app therefore sees the asset as missing
-(`assetNotFound`), not as expired.
 
 #### What this protects, honestly
 

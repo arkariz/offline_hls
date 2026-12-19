@@ -417,3 +417,24 @@ Xiaomi, the 410 route on a physical device, and seeing the notification in
 the shade with the permission denied. The phase shown during a network
 outage, and the 404 after a mid-playback expiry, are recorded above and were
 left as they are.
+
+### 2026-12-19, follow-up: waiting phase and expiry marker
+
+Same Xiaomi (Android 14) and API 29 emulator as above, after the two changes
+in the CHANGELOG (the plugin follows the default network while attached, and
+an expired asset leaves a marker). JVM suite: 95 tests pass.
+
+- **Network loss, Xiaomi.** Wi-Fi and mobile data off at 6.4 MB: `status.json`
+  and the example's status showed `waitingNetwork` within 4 s and kept it for
+  the whole 40 s outage; after enabling both the job finished `done` without a
+  tap. Before the change it showed `queued`.
+- **Expiry during playback, API 29.** Played an asset with a 7-day expiry,
+  moved the clock 8 days ahead, seeked: the player stopped with HTTP 410, the
+  asset directory held only `expired`, and Play offline then threw
+  `asset_expired`. The first attempt still logged one 404 next to the 410: a
+  concurrent segment request found the files gone before the marker was
+  written. The marker is now written before the files are deleted, and a
+  lookup that fails re-checks it; two repeat runs logged only 410. Saving the
+  same id again after Remove worked.
+
+This closes the two items left as they were in the previous section.

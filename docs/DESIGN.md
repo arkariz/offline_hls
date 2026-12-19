@@ -70,7 +70,9 @@ old one died. Status reaches Dart through Pigeon.
 - Playback: `playbackUrl(id)` starts (or reuses) a loopback server on `127.0.0.1` with a random port
   and a random 128-bit session token: `http://127.0.0.1:<port>/<token>/<id>/index.m3u8`. It serves
   the playlist, the encrypted segments, and the unwrapped key from memory. Wrong token → 404.
-  Expired asset → 410 and the asset is deleted. `stopPlayback()` closes the server and forgets the
+  Expired asset → 410 and its files are deleted, leaving only an `expired` marker in its directory,
+  so later requests and `playbackUrl()` still report it as expired (410, `asset_expired`) rather
+  than unknown. `removeAsset` deletes the marker too. `stopPlayback()` closes the server and forgets the
   token. It also installs a process-wide `ProxySelector` that sends loopback requests direct
   (bypassing any device HTTP proxy) and delegates other hosts to the previous selector.
 - Key wrapping sits behind a `KeyWrapper` interface so the logic can be tested on the JVM with a fake;
