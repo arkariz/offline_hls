@@ -23,9 +23,11 @@ class LoopbackProxySelector(private val delegate: ProxySelector?) : ProxySelecto
     }
 
     companion object {
+        private val LOOPBACK_V4 = Regex("""127(\.\d{1,3}){3}""")
+
         private fun isLoopback(host: String?): Boolean {
             val h = host?.lowercase()?.removePrefix("[")?.removeSuffix("]") ?: return false
-            return h == "localhost" || h == "::1" || h == "127.0.0.1" || h.startsWith("127.")
+            return h == "localhost" || h == "::1" || LOOPBACK_V4.matches(h)
         }
 
         /** Wraps the process-wide default selector once; never uninstalled. */

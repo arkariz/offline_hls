@@ -41,6 +41,8 @@ class LoopbackProxySelectorTest {
     @Test fun otherHostsAreDelegated() {
         val sel = LoopbackProxySelector(FakeSelector(listOf(httpProxy)))
         assertEquals(listOf(httpProxy), sel.select(URI("http://example.com/")))
+        // A hostname that only starts with "127." is not a loopback address.
+        assertEquals(listOf(httpProxy), sel.select(URI("http://127.example.com/")))
     }
 
     @Test fun nullDelegateMeansDirect() {
