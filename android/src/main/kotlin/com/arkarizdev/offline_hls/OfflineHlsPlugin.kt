@@ -16,6 +16,7 @@ import com.arkarizdev.offline_hls.engine.JobEvents
 import com.arkarizdev.offline_hls.engine.JobKind
 import com.arkarizdev.offline_hls.engine.JobSpec
 import com.arkarizdev.offline_hls.engine.JobStore
+import com.arkarizdev.offline_hls.engine.LoopbackProxySelector
 import com.arkarizdev.offline_hls.engine.LoopbackServer
 import com.arkarizdev.offline_hls.engine.NetworkProbe
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -116,6 +117,7 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
             }
             AssetState.READY -> Unit
         }
+        LoopbackProxySelector.install()
         val s = server?.takeIf { it.isRunning } ?: LoopbackServer(assetStore).also { server = it }
         return s.urlFor(id)
     }

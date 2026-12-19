@@ -71,7 +71,8 @@ old one died. Status reaches Dart through Pigeon.
   and a random 128-bit session token: `http://127.0.0.1:<port>/<token>/<id>/index.m3u8`. It serves
   the playlist, the encrypted segments, and the unwrapped key from memory. Wrong token → 404.
   Expired asset → 410 and the asset is deleted. `stopPlayback()` closes the server and forgets the
-  token.
+  token. It also installs a process-wide `ProxySelector` that sends loopback requests direct
+  (bypassing any device HTTP proxy) and delegates other hosts to the previous selector.
 - Key wrapping sits behind a `KeyWrapper` interface so the logic can be tested on the JVM with a fake;
   the Keystore implementation is verified on a device.
 
