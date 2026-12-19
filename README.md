@@ -22,8 +22,10 @@ in one of two forms, without FFmpeg:
 > **Status: v0.1, Android only, not published.** The engine, the encryption and
 > the loopback server are covered by JVM tests. The `MediaMuxer` step, the
 > Keystore wrapping, real process kills and playback in a real player are
-> checked by hand on a device ([`tool/device_checks.md`](tool/device_checks.md));
-> this repository does not claim they have been run on any particular device. No performance numbers
+> checked by hand on a device ([`tool/device_checks.md`](tool/device_checks.md)).
+> So far they have been run on one Android 17 (API 37) emulator, not on a
+> physical device or an older Android version; the results, with what is
+> still open, are at the end of that file. No performance numbers
 > are published; see [`tool/bench/`](tool/bench/README.md) for how to measure
 > your own.
 
@@ -93,6 +95,12 @@ it by default. Add a network security config such as the one in
 [`example/android/app/src/main/res/xml/network_security_config.xml`](example/android/app/src/main/res/xml/network_security_config.xml)
 and reference it from your manifest with `android:networkSecurityConfig`.
 
+**An HTTP proxy on the device breaks playback.** If the device has a global or
+Wi-Fi HTTP proxy, players that follow the system proxy (ExoPlayer, and so
+`video_player`) send the `127.0.0.1` requests to the proxy too, unless
+`127.0.0.1` is in the proxy's bypass list, and playback fails with a source
+error. The package does not work around this.
+
 #### What this protects, honestly
 
 It stops the files from being copied off the device and played elsewhere, and
@@ -126,6 +134,8 @@ stream and shows progress.
   notification is only visible if your app has been granted the notification
   permission; the download runs without it. The notification texts are string
   resources (`offline_hls_*`) you can override.
+- Release builds with R8: the plugin ships consumer ProGuard rules (see
+  `android/consumer-rules.pro`), so no rules are needed in your app.
 
 ## Failure model
 
