@@ -187,7 +187,9 @@ How it differs from Android:
   locked.
 - While the app runs, a waiting job shows `waitingNetwork` or `queued`
   following the network. A download that is already running when the network
-  drops keeps showing `downloading` while the system waits for the connection.
+  drops shows `waitingNetwork` too; its transfers stay queued in the system and
+  continue, back in `downloading`, when the network returns. While the app is
+  suspended the phase is not updated.
 - Retries: a segment is retried three times with backoff; after that the job
   is retried a few times (10 s, 20 s, ...) while the app is running, then
   fails with `network`. These timers do not run while the app is suspended.

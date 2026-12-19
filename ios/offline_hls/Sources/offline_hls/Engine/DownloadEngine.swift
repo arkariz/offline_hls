@@ -82,6 +82,9 @@ actor DownloadEngine {
     var estimate: Int64?
     var lastEmit: Int64 = 0
     var lastPersist: Int64 = 0
+    /// No network: the session's tasks wait for connectivity, the status shows waitingNetwork.
+    var offline = false
+    var activePhase: HlsJobPhase { offline ? .waitingNetwork : .downloading }
 
     init(key: String, spec: JobSpec, gen: Int64, jobDir: URL, assetDir: URL) {
       self.key = key
@@ -135,6 +138,18 @@ actor DownloadEngine {
   }
 
   func idlePhase() -> HlsJobPhase { config.network() ? .queued : .waitingNetwork }
+
+  /// The network changed. A running job keeps its tasks (the session waits for
+  /// connectivity) but shows waitingNetwork while there is none, and downloading
+  /// again when it returns. Reads the network itself, so calls that arrive out of
+  /// order still end in the right state.
+  func networkChanged() {
+    let offline = !config.network()
+    for run in runs.values where run.offline != offline {
+      run.offline = offline
+      try? phase(run, run.activePhase)
+    }
+  }
 
   func reconcileAll() {
     for st in store.listStatuses() where JobStore.active.contains(st.phase) {
@@ -221,7 +236,7 @@ actor DownloadEngine {
     let output = try EncryptedHlsOutput(assetDir: run.assetDir, wrapper: assets.wrapper)
     run.output = output
     run.received = output.plainBytes
-    try phase(run, .downloading)
+    try phase(run, run.activePhase)
 
     let urlHash = Files.sha256Hex(spec.url)
     if let saved = readPlan(run), saved.urlHash == urlHash, output.fingerprint?.urlHash == urlHash,
@@ -492,7 +507,7 @@ actor DownloadEngine {
     run.lastEmit = now
     let persist = now - run.lastPersist >= 5_000
     if persist { run.lastPersist = now }
-    try write(run, status(run, .downloading), persist: persist)
+    try write(run, status(run, run.activePhase), persist: persist)
   }
 
   private func finish(_ run: Run) throws {

@@ -145,8 +145,10 @@ Differences from Android, and why:
   this replaces WorkManager's backoff and its timers do not run while the app is suspended. An
   `NWPathMonitor` decides the idle phase: while the app runs, waiting jobs move between `queued`
   and `waitingNetwork`, and a job is not started without a network. A download already running
-  when the network drops keeps showing `downloading` while the system waits for connectivity
-  (Android stops the worker and shows `waitingNetwork`).
+  when the network drops shows `waitingNetwork` as well, but keeps its tasks: the session waits for
+  connectivity and the job goes back to `downloading` when the network returns (Android stops the
+  worker instead). Running jobs are updated before `refreshIdle`, so the two never fight over a
+  job's phase.
 - **No foreground service or notification.** The system owns the transfer.
 - **Key wrapping: Keychain, not the Android Keystore.** A random 256-bit master key is kept as a
   `kSecClassGenericPassword` (service `offline_hls`, account `offline_hls_master`,

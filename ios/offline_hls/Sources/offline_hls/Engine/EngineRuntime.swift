@@ -66,10 +66,16 @@ final class EngineRuntime: @unchecked Sendable {
     engine.delegate.onBackgroundEventsFinished = { [unowned self] in self.backgroundEventsFinished() }
     let store = self.store
     let engine = self.engine
-    let monitor = NetworkMonitor { ok in
-      // While the app runs, waiting jobs move between queued and waitingNetwork.
-      store.refreshIdle(ok ? .queued : .waitingNetwork)
-      engine.kickAll()
+    let box2 = box
+    let monitor = NetworkMonitor { _ in
+      Task {
+        // Running jobs first, so refreshIdle below sees them as running and leaves them alone.
+        await engine.networkChanged()
+        // While the app runs, waiting jobs move between queued and waitingNetwork.
+        let ok = box2.monitor?.isSatisfied ?? true
+        store.refreshIdle(ok ? .queued : .waitingNetwork)
+        engine.kickAll()
+      }
     }
     box.monitor = monitor
     self.monitor = monitor

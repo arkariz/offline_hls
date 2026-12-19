@@ -12,6 +12,9 @@
   physical device. The Pigeon API gained Swift output; the Dart and Kotlin
   generated files are unchanged.
 - `OfflineHls.withHostApi` takes `mp4Supported` for tests.
+- iOS: a download that is running when the network drops now shows
+  `waitingNetwork` (it showed `downloading`) and goes back to `downloading`
+  when the network returns, without restarting its transfers.
 - iOS derives asset paths from the job id on every launch instead of reading
   stored absolute paths, because iOS can move the app's data container (found
   on the simulator: after a reinstall the engine kept writing to the old

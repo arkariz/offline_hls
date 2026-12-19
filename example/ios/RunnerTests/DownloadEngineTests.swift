@@ -325,4 +325,47 @@ final class DownloadEngineTests: XCTestCase {
     XCTAssertEqual(store.refreshIdle(.queued), 1)
     XCTAssertEqual(phase("wait"), .queued)
   }
+
+  /// Network lost while segments are in flight: the job shows waitingNetwork, keeps its tasks,
+  /// and goes back to downloading and finishes when the network returns.
+  func testRunningJobShowsWaitingNetworkWhileOffline() async throws {
+    shutdown()
+    let online = LockedBool(true)
+    var cfg = EngineConfig(
+      rules: HttpRules(allowLocalHttp: true),
+      makeSession: { d in URLSession(configuration: .default, delegate: d, delegateQueue: nil) })
+    cfg.network = { online.value }
+    cfg.reserveBytes = 0
+    engine = DownloadEngine(store: store, assets: assets, config: cfg)
+    let s = TestStream(count: 4, seed: 11)
+    streams["/n"] = s
+    lock.withLock { overrides["/n/seg3.ts"] = .init(body: s.encrypted[3], headers: ["Content-Type": "video/mp2t"], delay: 2.0) }
+    try start("net", url: http.url("/n/high.m3u8"))
+    await waitUntil("downloading") { phase("net") == .downloading }
+
+    online.value = false
+    await engine.networkChanged()
+    XCTAssertEqual(phase("net"), .waitingNetwork)
+    XCTAssertEqual(store.refreshIdle(.waitingNetwork), 0, "already waiting")
+    await engine.networkChanged()  // repeated: no new status
+    XCTAssertEqual(phases("net").filter { $0 == .waitingNetwork }.count, 1)
+
+    online.value = true
+    await engine.networkChanged()
+    XCTAssertEqual(phase("net"), .downloading)
+    await waitUntil("done") { phase("net") == .done }
+    XCTAssertEqual(http.requests(for: "/n/seg3.ts"), 1, "the task was kept, not restarted")
+    let played = try await playBack("net")
+    XCTAssertEqual(played, s.plain)
+  }
+}
+
+final class LockedBool: @unchecked Sendable {
+  private let lock = NSLock()
+  private var v: Bool
+  init(_ v: Bool) { self.v = v }
+  var value: Bool {
+    get { lock.withLock { v } }
+    set { lock.withLock { v = newValue } }
+  }
 }
