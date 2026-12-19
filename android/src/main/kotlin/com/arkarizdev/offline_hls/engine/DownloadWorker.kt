@@ -18,13 +18,13 @@ internal class DownloadWorker(context: Context, params: WorkerParameters) : Coro
     private suspend fun work(id: String): Result {
         val store = EngineRuntime.store(applicationContext)
         val spec = store.readSpec(id) ?: return Result.success()
-        val title = File(spec.outputPath).name
+        val title = File(spec.outputPath).let { if (spec.kind == JobKind.MP4) it.name else spec.id }
         val notifier = Notifier(applicationContext)
         val debuggable = (applicationContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         val runner = JobRunner(
             store = store,
             downloader = HlsDownloader(allowLocalHttp = debuggable),
-            outputFor = { Mp4Output(it.outputPath) },
+            outputFor = { outputFor(it, EngineRuntime.assets(applicationContext).wrapper) },
             idlePhase = { NetworkProbe.idlePhase(applicationContext) },
             onProgress = { notifier.update(id, title, it.receivedBytes, it.totalBytes) },
         )

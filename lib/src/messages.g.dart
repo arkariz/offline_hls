@@ -396,6 +396,75 @@ class HlsJobStatus {
   }
 }
 
+/// A finished encrypted asset.
+class OfflineAssetInfo {
+  OfflineAssetInfo({
+    required this.id,
+    required this.createdAt,
+    this.expiresAt,
+    required this.sizeBytes,
+    required this.isExpired,
+  });
+
+  String id;
+
+  /// Epoch milliseconds.
+  int createdAt;
+
+  /// Epoch milliseconds; null when the asset does not expire.
+  int? expiresAt;
+
+  /// Size of the stored (encrypted) segments.
+  int sizeBytes;
+
+  bool isExpired;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      id,
+      createdAt,
+      expiresAt,
+      sizeBytes,
+      isExpired,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static OfflineAssetInfo decode(Object result) {
+    result as List<Object?>;
+    return OfflineAssetInfo(
+      id: result[0]! as String,
+      createdAt: result[1]! as int,
+      expiresAt: result[2] as int?,
+      sizeBytes: result[3]! as int,
+      isExpired: result[4]! as bool,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! OfflineAssetInfo || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(id, other.id) && _deepEquals(createdAt, other.createdAt) && _deepEquals(expiresAt, other.expiresAt) && _deepEquals(sizeBytes, other.sizeBytes) && _deepEquals(isExpired, other.isExpired);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'OfflineAssetInfo(id: $id, createdAt: $createdAt, expiresAt: $expiresAt, sizeBytes: $sizeBytes, isExpired: $isExpired)';
+  }
+}
+
 
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
@@ -410,6 +479,9 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is HlsJobStatus) {
       buffer.putUint8(130);
       writeValue(buffer, value.encode());
+    }    else if (value is OfflineAssetInfo) {
+      buffer.putUint8(131);
+      writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
     }
@@ -423,6 +495,8 @@ class _PigeonCodec extends StandardMessageCodec {
         return value == null ? null : HlsJobPhase.values[value];
       case 130:
         return HlsJobStatus.decode(readValue(buffer)!);
+      case 131:
+        return OfflineAssetInfo.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
@@ -457,6 +531,26 @@ class OfflineHlsHostApi {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, url, headers, outputPath]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Starts a job that keeps the stream as HLS re-encrypted at rest instead of
+  /// an MP4. Same lifecycle as [exportMp4]. [expiresInMs] counts from
+  /// completion; null means the asset never expires.
+  Future<void> saveEncrypted(String id, String url, Map<String, String> headers, int? expiresInMs) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.saveEncrypted$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, url, headers, expiresInMs]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
         pigeonVar_replyList,
@@ -507,6 +601,83 @@ class OfflineHlsHostApi {
   /// file is not touched. Safe for unknown ids.
   Future<void> remove(String id) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.remove$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Starts (or reuses) the loopback server and returns the playlist URL of
+  /// the asset. Throws a platform error with code `asset_not_found`,
+  /// `asset_incomplete` or `asset_expired`.
+  Future<String> playbackUrl(String id) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.playbackUrl$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as String;
+  }
+
+  /// Closes the loopback server and forgets its token.
+  Future<void> stopPlayback() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.stopPlayback$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Finished encrypted assets, expired ones included until they are requested
+  /// or removed.
+  Future<List<OfflineAssetInfo>> assets() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.assets$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return (pigeonVar_replyValue! as List<Object?>).cast<OfflineAssetInfo>();
+  }
+
+  /// Deletes an asset and, if it is still downloading, its job.
+  Future<void> removeAsset(String id) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.removeAsset$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,

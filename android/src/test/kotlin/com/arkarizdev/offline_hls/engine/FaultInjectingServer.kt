@@ -12,7 +12,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * A request is rejected with 403 when its `sig` is not [validSig]; that is how
  * an expired URL looks to the client.
  */
-class FaultInjectingServer(private val segments: List<ByteArray>) {
+class FaultInjectingServer(
+    private val segments: List<ByteArray>,
+    private val mediaSequence: Int = 0,
+) {
     sealed interface Fault {
         /** Sends the headers and [fraction] of the body, then resets the TCP connection. */
         data class DropMidBody(val fraction: Double = 0.5) : Fault
@@ -89,7 +92,7 @@ class FaultInjectingServer(private val segments: List<ByteArray>) {
 
     private fun playlist(ex: Ex) {
         val text = buildString {
-            append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n")
+            append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:$mediaSequence\n")
             for (i in segments.indices) append("#EXTINF:2.000,\ns$i.ts?sig=$validSig\n")
             append("#EXT-X-ENDLIST\n")
         }.toByteArray()

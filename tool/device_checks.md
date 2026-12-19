@@ -77,7 +77,49 @@ adb -s <serial> shell svc wifi enable ; adb -s <serial> shell svc data enable
 # the job continues without a tap
 ```
 
-## 5. JVM suite for reference
+## 5. Encrypted local HLS
+
+In the example, tap **Save encrypted** and wait for `done`.
+
+**Keystore wrap and unwrap.** The Keystore implementation cannot run on the
+JVM. Tap **Play offline** after the save: playback only works if the content
+key was wrapped at save time and unwrapped for the key request. Then kill the
+process as in check 3, reopen the app, and tap **Play offline** again: this
+unwraps with a fresh process. Watch `adb logcat -d | grep -iE "keystore|offline_hls"`
+for errors.
+
+**Playback.** The example plays `playbackUrl` with `video_player`. Check that
+picture, sound and seeking work. If playback fails immediately, check that the
+app allows cleartext HTTP to `127.0.0.1` (the example's
+`network_security_config.xml`).
+
+**Nothing playable on disk.** Pull the asset directory and inspect it:
+
+```bash
+adb -s <serial> shell run-as com.arkarizdev.offline_hls_example \
+  ls -lR no_backup/offline_hls_assets
+adb -s <serial> exec-out run-as com.arkarizdev.offline_hls_example \
+  tar -c -C no_backup offline_hls_assets > /tmp/assets.tar
+mkdir -p /tmp/assets && tar -xf /tmp/assets.tar -C /tmp/assets
+ffprobe -v error /tmp/assets/offline_hls_assets/*/seg-0.ts.enc   # must NOT identify a video stream
+```
+
+`ffprobe` should report an error or no streams for the `.enc` segments, and
+there must be no `.ts`, `.mp4` or `key` file in the directory.
+
+**Expiry.** Change the example's `expiresIn` to `const Duration(minutes: 1)`,
+save, wait two minutes, and tap **Play offline**: expect an
+`OfflineHlsException(asset_expired)` and the asset directory gone. To see the
+410 itself, start playback, put the device clock forward past the expiry
+(Settings, or `adb shell su 0 date ...` on a rooted emulator), and seek: the
+player errors with HTTP 410 and the directory is deleted.
+
+**Token.** With playback running, `adb shell` into the device and request the
+same URL without the token or with a wrong one
+(`adb shell "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<port>/x/y/index.m3u8"`,
+if `curl` exists on the image): expect 404.
+
+## 6. JVM suite for reference
 
 ```bash
 cd example/android

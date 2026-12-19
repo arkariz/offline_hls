@@ -12,10 +12,11 @@ enum HlsJobPhase {
   /// Fetching segments.
   downloading,
 
-  /// All segments are here and are being remuxed into the MP4.
+  /// All segments are here and are being remuxed into the MP4 (or the asset
+  /// is being finalized).
   muxing,
 
-  /// The MP4 is at [HlsJobStatus.outputPath].
+  /// The MP4 (or the encrypted asset) is complete.
   done,
 
   /// Stopped by [OfflineHls.pause]. The downloaded segments are kept.
@@ -88,7 +89,8 @@ class HlsJobStatus {
   final String? errorCode;
 
   /// Absolute path of the finished MP4; only set when [phase] is
-  /// [HlsJobPhase.done].
+  /// [HlsJobPhase.done]. For an encrypted save this is the asset's private
+  /// directory, which is not playable on its own: use `playbackUrl`.
   final String? outputPath;
 
   /// Download progress between 0 and 1, or null while [totalBytes] is unknown.

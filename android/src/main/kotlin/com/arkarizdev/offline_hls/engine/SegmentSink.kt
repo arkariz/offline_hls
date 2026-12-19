@@ -23,6 +23,15 @@ import java.io.RandomAccessFile
  *   downloader reports as progress and records for resuming.
  */
 interface SegmentSink {
+    /** Whether the sink can take an init segment (`#EXT-X-MAP`, fMP4). If not, such a stream fails with `unsupported_protocol`. */
+    val acceptsInitSegment: Boolean get() = true
+
+    /**
+     * Called with the parsed media playlist before anything is committed, on
+     * every run (not when a finished download is simply confirmed again).
+     */
+    fun onPlaylist(media: HlsParsed.Media) {}
+
     /** Number of bytes committed so far. */
     fun length(): Long
 

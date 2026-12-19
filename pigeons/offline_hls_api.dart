@@ -52,6 +52,29 @@ class HlsJobStatus {
   String? outputPath;
 }
 
+/// A finished encrypted asset.
+class OfflineAssetInfo {
+  OfflineAssetInfo({
+    required this.id,
+    required this.createdAt,
+    required this.sizeBytes,
+    required this.isExpired,
+    this.expiresAt,
+  });
+
+  String id;
+
+  /// Epoch milliseconds.
+  int createdAt;
+
+  /// Epoch milliseconds; null when the asset does not expire.
+  int? expiresAt;
+
+  /// Size of the stored (encrypted) segments.
+  int sizeBytes;
+  bool isExpired;
+}
+
 @HostApi()
 abstract class OfflineHlsHostApi {
   /// Starts a job. With an id that already exists (failed or paused) the spec
@@ -64,6 +87,16 @@ abstract class OfflineHlsHostApi {
     String outputPath,
   );
 
+  /// Starts a job that keeps the stream as HLS re-encrypted at rest instead of
+  /// an MP4. Same lifecycle as [exportMp4]. [expiresInMs] counts from
+  /// completion; null means the asset never expires.
+  void saveEncrypted(
+    String id,
+    String url,
+    Map<String, String> headers,
+    int? expiresInMs,
+  );
+
   /// Stops the job but keeps the downloaded segments.
   void pause(String id);
 
@@ -74,6 +107,21 @@ abstract class OfflineHlsHostApi {
   /// Stops the job and deletes its segments and records. A finished output
   /// file is not touched. Safe for unknown ids.
   void remove(String id);
+
+  /// Starts (or reuses) the loopback server and returns the playlist URL of
+  /// the asset. Throws a platform error with code `asset_not_found`,
+  /// `asset_incomplete` or `asset_expired`.
+  String playbackUrl(String id);
+
+  /// Closes the loopback server and forgets its token.
+  void stopPlayback();
+
+  /// Finished encrypted assets, expired ones included until they are requested
+  /// or removed.
+  List<OfflineAssetInfo> assets();
+
+  /// Deletes an asset and, if it is still downloading, its job.
+  void removeAsset(String id);
 
   /// Every job the engine still has a record of.
   List<HlsJobStatus> jobs();

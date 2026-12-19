@@ -24,6 +24,12 @@ interface JobOutput {
     suspend fun finish(workDir: File, job: Job): String
 }
 
+/** The consumer a job of this kind needs. */
+internal fun outputFor(spec: JobSpec, wrapper: KeyWrapper, clock: () -> Long = System::currentTimeMillis): JobOutput = when (spec.kind) {
+    JobKind.MP4 -> Mp4Output(spec.outputPath)
+    JobKind.ENCRYPTED_HLS -> EncryptedHlsOutput(File(spec.outputPath), spec.id, spec.expiresInMs, wrapper, clock)
+}
+
 /** Remuxes the concatenated stream into one MP4 file at [outputPath]. */
 internal class Mp4Output(
     private val outputPath: String,

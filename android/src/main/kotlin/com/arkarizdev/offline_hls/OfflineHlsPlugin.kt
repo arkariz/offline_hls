@@ -8,11 +8,15 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.arkarizdev.offline_hls.engine.AssetState
+import com.arkarizdev.offline_hls.engine.AssetStore
 import com.arkarizdev.offline_hls.engine.DownloadWorker
 import com.arkarizdev.offline_hls.engine.EngineRuntime
 import com.arkarizdev.offline_hls.engine.JobEvents
+import com.arkarizdev.offline_hls.engine.JobKind
 import com.arkarizdev.offline_hls.engine.JobSpec
 import com.arkarizdev.offline_hls.engine.JobStore
+import com.arkarizdev.offline_hls.engine.LoopbackServer
 import com.arkarizdev.offline_hls.engine.NetworkProbe
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import java.util.concurrent.TimeUnit
@@ -29,11 +33,14 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         OfflineHlsHostApi.setUp(binding.binaryMessenger, null)
+        stopPlayback()
         app = null
     }
 
     private val context: Context get() = checkNotNull(app) { "plugin is not attached to an engine" }
     private val store: JobStore get() = EngineRuntime.store(context)
+    private val assetStore: AssetStore get() = EngineRuntime.assets(context)
+    private var server: LoopbackServer? = null
     private val wm: WorkManager get() = WorkManager.getInstance(context)
 
     private fun workName(id: String) = "offline-hls-" + JobStore.keyOf(id)
@@ -64,6 +71,17 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
         enqueue(id)
     }
 
+    override fun saveEncrypted(id: String, url: String, headers: Map<String, String>, expiresInMs: Long?) = store.withLock {
+        val st = store.statusOf(id)
+        if (st != null && st.phase in JobStore.ACTIVE && isLive(id)) return@withLock
+        // A job that is not running and is started again starts over: a new content key, no old segments.
+        // (A paused or failed job continues through resume() instead.)
+        if (st == null || st.phase == HlsJobPhase.DONE) assetStore.remove(id)
+        val spec = JobSpec(id, url, headers, assetStore.dir(id).path, JobKind.ENCRYPTED_HLS, expiresInMs)
+        store.begin(spec, NetworkProbe.idlePhase(context))
+        enqueue(id)
+    }
+
     override fun pause(id: String) = store.withLock {
         // Bump the generation first, then cancel the work: late writes are rejected.
         store.pause(id)
@@ -79,8 +97,43 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
     }
 
     override fun remove(id: String) = store.withLock {
+        val kind = store.readSpec(id)?.kind
         store.remove(id)
         wm.cancelUniqueWork(workName(id))
+        // A finished asset stays (use removeAsset); a half-downloaded one has no use without its job.
+        if (kind == JobKind.ENCRYPTED_HLS && assetStore.state(id) == AssetState.INCOMPLETE) assetStore.remove(id)
+        Unit
+    }
+
+    @Synchronized
+    override fun playbackUrl(id: String): String {
+        when (assetStore.state(id)) {
+            AssetState.MISSING -> throw FlutterError("asset_not_found", "No asset with id '$id'.", null)
+            AssetState.INCOMPLETE -> throw FlutterError("asset_incomplete", "Asset '$id' is still downloading or failed.", null)
+            AssetState.EXPIRED -> {
+                assetStore.remove(id)
+                throw FlutterError("asset_expired", "Asset '$id' has expired and was deleted.", null)
+            }
+            AssetState.READY -> Unit
+        }
+        val s = server?.takeIf { it.isRunning } ?: LoopbackServer(assetStore).also { server = it }
+        return s.urlFor(id)
+    }
+
+    @Synchronized
+    override fun stopPlayback() {
+        server?.stop()
+        server = null
+    }
+
+    override fun assets(): List<OfflineAssetInfo> = assetStore.list().map {
+        OfflineAssetInfo(id = it.id, createdAt = it.createdAt, sizeBytes = it.sizeBytes, isExpired = assetStore.isExpired(it), expiresAt = it.expiresAt)
+    }
+
+    override fun removeAsset(id: String) = store.withLock {
+        store.remove(id)
+        wm.cancelUniqueWork(workName(id))
+        assetStore.remove(id)
         Unit
     }
 

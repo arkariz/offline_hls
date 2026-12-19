@@ -1,9 +1,11 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import 'hls_job_status.dart';
 import 'messages.g.dart' as pigeon;
+import 'offline_asset.dart';
 
 /// Downloads HLS streams in the background and exports them to MP4.
 ///
@@ -60,6 +62,83 @@ class OfflineHls {
           outputPath, 'outputPath', 'must be an absolute path');
     }
     return _api.exportMp4(id, url.toString(), headers, outputPath);
+  }
+
+  /// Downloads the stream and keeps it as HLS **encrypted at rest** instead of
+  /// an MP4 (MPEG-TS streams only; fMP4 fails with `unsupported_protocol`).
+  ///
+  /// Each asset gets its own random content key, stored only wrapped by an
+  /// Android Keystore key. Play it with [playbackUrl]. [expiresIn] counts from
+  /// completion; null means the asset does not expire.
+  ///
+  /// Same lifecycle as [exportMp4]: progress on [statusStream], and [pause],
+  /// [resume] and [remove] work on the id.
+  Future<void> saveEncrypted({
+    required String id,
+    required Uri url,
+    Map<String, String> headers = const {},
+    Duration? expiresIn,
+  }) {
+    _checkSupported();
+    if (id.isEmpty) throw ArgumentError.value(id, 'id', 'must not be empty');
+    if (expiresIn != null && expiresIn <= Duration.zero) {
+      throw ArgumentError.value(expiresIn, 'expiresIn', 'must be positive');
+    }
+    return _api.saveEncrypted(
+        id, url.toString(), headers, expiresIn?.inMilliseconds);
+  }
+
+  /// Starts (or reuses) a local server on `127.0.0.1` and returns the URL of the
+  /// asset's playlist, for any HLS player such as `video_player`.
+  ///
+  /// The URL contains a random token that is valid until [stopPlayback] or
+  /// until the app process ends. Android blocks cleartext HTTP by default: your
+  /// app must allow it for `127.0.0.1` (see the README).
+  ///
+  /// Throws [OfflineHlsException] if the asset does not exist, is not finished,
+  /// or has expired (an expired asset is deleted).
+  Future<Uri> playbackUrl(String id) async {
+    _checkSupported();
+    try {
+      return Uri.parse(await _api.playbackUrl(id));
+    } on PlatformException catch (e) {
+      for (final code in OfflineHlsErrorCode.values) {
+        if (code.wireCode == e.code) {
+          throw OfflineHlsException(code, e.message ?? e.code);
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// Closes the local server and forgets its token. Players still using an
+  /// earlier URL will fail; ask for [playbackUrl] again to play.
+  Future<void> stopPlayback() {
+    _checkSupported();
+    return _api.stopPlayback();
+  }
+
+  /// The finished encrypted assets.
+  Future<List<OfflineAsset>> assets() async {
+    _checkSupported();
+    return (await _api.assets())
+        .map((a) => OfflineAsset(
+              id: a.id,
+              createdAt: DateTime.fromMillisecondsSinceEpoch(a.createdAt),
+              expiresAt: a.expiresAt == null
+                  ? null
+                  : DateTime.fromMillisecondsSinceEpoch(a.expiresAt!),
+              sizeBytes: a.sizeBytes,
+              isExpired: a.isExpired,
+            ))
+        .toList();
+  }
+
+  /// Deletes an asset (and its job if it is still downloading). Safe for an
+  /// unknown id.
+  Future<void> removeAsset(String id) {
+    _checkSupported();
+    return _api.removeAsset(id);
   }
 
   /// Stops the job but keeps the segments downloaded so far.

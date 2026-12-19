@@ -11,12 +11,24 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
+/** What a job produces. */
+enum class JobKind {
+    /** One MP4 file at [JobSpec.outputPath]. */
+    MP4,
+
+    /** An encrypted local HLS asset in the directory [JobSpec.outputPath]. */
+    ENCRYPTED_HLS,
+}
+
 /** What a job was asked to do. Persisted, so a new process can pick it up. */
 data class JobSpec(
     val id: String,
     val url: String,
     val headers: Map<String, String>,
     val outputPath: String,
+    val kind: JobKind = JobKind.MP4,
+    /** Lifetime of an encrypted asset, counted from completion; null for no expiry. */
+    val expiresInMs: Long? = null,
 )
 
 /**
@@ -172,7 +184,7 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
             MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
 
-        private fun writeAtomic(target: File, text: String) {
+        internal fun writeAtomic(target: File, text: String) {
             val tmp = File(target.parentFile, target.name + ".tmp")
             FileOutputStream(tmp).use { out ->
                 out.write(text.toByteArray(Charsets.UTF_8))
@@ -210,6 +222,8 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
             .put("url", s.url)
             .put("headers", JSONObject(s.headers))
             .put("outputPath", s.outputPath)
+            .put("kind", s.kind.name)
+            .put("expiresInMs", s.expiresInMs ?: JSONObject.NULL)
 
         fun specFromJson(j: JSONObject): JobSpec {
             val h = j.getJSONObject("headers")
@@ -218,6 +232,8 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
                 url = j.getString("url"),
                 headers = h.keys().asSequence().associateWith { h.getString(it) },
                 outputPath = j.getString("outputPath"),
+                kind = if (j.has("kind")) JobKind.valueOf(j.getString("kind")) else JobKind.MP4,
+                expiresInMs = if (j.isNull("expiresInMs")) null else j.getLong("expiresInMs"),
             )
         }
     }

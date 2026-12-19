@@ -10,4 +10,8 @@ First version. Android only, not published to pub.dev yet.
   fresh URL after checking that it serves the same rendition.
 - AES-128 sources are decrypted while downloading. SAMPLE-AES and other key
   formats fail with `unsupported_protocol`.
+- Encrypted local HLS: `saveEncrypted`, `playbackUrl`, `stopPlayback`,
+  `assets`, `removeAsset`. Segments re-encrypted at rest (AES-128-CBC) with a
+  per-asset key wrapped by the Android Keystore, optional expiry, played back
+  through a token-protected loopback server. MPEG-TS only.
 - JVM test suite, including fault-injection ("chaos") tests, and CI.

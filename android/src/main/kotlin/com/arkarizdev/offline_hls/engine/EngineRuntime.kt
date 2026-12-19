@@ -20,6 +20,14 @@ object EngineRuntime {
     @Volatile
     private var store: JobStore? = null
 
+    @Volatile
+    private var assets: AssetStore? = null
+
+    fun assets(context: Context): AssetStore = assets ?: synchronized(this) {
+        assets ?: AssetStore(File(context.applicationContext.noBackupFilesDir, "offline_hls_assets"), AndroidKeystoreKeyWrapper())
+            .also { assets = it }
+    }
+
     fun store(context: Context): JobStore = store ?: synchronized(this) {
         store ?: JobStore(File(context.applicationContext.noBackupFilesDir, "offline_hls_jobs"), JobEvents::emit)
             .also { store = it }

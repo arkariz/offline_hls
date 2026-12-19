@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:offline_hls/offline_hls.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
 
 /// Apple's public HLS example stream, lowest-bandwidth video variant.
 final _streamUrl = Uri.parse(
@@ -10,6 +11,7 @@ final _streamUrl = Uri.parse(
 );
 
 const _jobId = 'bipbop';
+const _encryptedId = 'bipbop-encrypted';
 
 void main() => runApp(const ExampleApp());
 
@@ -42,11 +44,11 @@ class _ExportPageState extends State<ExportPage> {
   void initState() {
     super.initState();
     _subscription = _hls.statusStream
-        .where((s) => s.id == _jobId)
+        .where((s) => s.id == _jobId || s.id == _encryptedId)
         .listen((s) => setState(() => _status = s));
     // The job may have been started by an earlier run of the app.
     _hls.jobs().then((jobs) {
-      final mine = jobs.where((j) => j.id == _jobId);
+      final mine = jobs.where((j) => j.id == _jobId || j.id == _encryptedId);
       if (mounted && mine.isNotEmpty) setState(() => _status = mine.first);
     });
   }
@@ -55,6 +57,27 @@ class _ExportPageState extends State<ExportPage> {
   void dispose() {
     _subscription?.cancel();
     super.dispose();
+  }
+
+  Future<void> _saveEncrypted() async {
+    await _hls.saveEncrypted(
+      id: _encryptedId,
+      url: _streamUrl,
+      expiresIn: const Duration(days: 7),
+    );
+  }
+
+  Future<void> _playOffline() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final url = await _hls.playbackUrl(_encryptedId);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => PlayerPage(url: url)),
+      );
+    } on OfflineHlsException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
+    }
   }
 
   Future<void> _start() async {
@@ -96,14 +119,22 @@ class _ExportPageState extends State<ExportPage> {
                   onPressed: running ? null : _start,
                   child: const Text('Export MP4'),
                 ),
+                FilledButton.tonal(
+                  onPressed: running ? null : _saveEncrypted,
+                  child: const Text('Save encrypted'),
+                ),
+                FilledButton.tonal(
+                  onPressed: _playOffline,
+                  child: const Text('Play offline'),
+                ),
                 OutlinedButton(
-                  onPressed: running ? () => _hls.pause(_jobId) : null,
+                  onPressed: running ? () => _hls.pause(_status!.id) : null,
                   child: const Text('Pause'),
                 ),
                 OutlinedButton(
                   onPressed: phase == HlsJobPhase.paused ||
                           phase == HlsJobPhase.failed
-                      ? () => _hls.resume(_jobId)
+                      ? () => _hls.resume(_status!.id)
                       : null,
                   child: const Text('Resume'),
                 ),
@@ -111,7 +142,7 @@ class _ExportPageState extends State<ExportPage> {
                   onPressed: status == null
                       ? null
                       : () async {
-                          await _hls.remove(_jobId);
+                          await _hls.remove(_status!.id);
                           if (mounted) setState(() => _status = null);
                         },
                   child: const Text('Remove'),
@@ -120,6 +151,55 @@ class _ExportPageState extends State<ExportPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Plays an encrypted asset through the local server with `video_player`.
+class PlayerPage extends StatefulWidget {
+  const PlayerPage({super.key, required this.url});
+
+  final Uri url;
+
+  @override
+  State<PlayerPage> createState() => _PlayerPageState();
+}
+
+class _PlayerPageState extends State<PlayerPage> {
+  late final VideoPlayerController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = VideoPlayerController.networkUrl(widget.url)
+      ..initialize().then((_) {
+        if (!mounted) return;
+        setState(() {});
+        _controller.play();
+      });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = _controller.value;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Play offline')),
+      body: Center(
+        child: value.hasError
+            ? Text(value.errorDescription ?? 'Playback error')
+            : value.isInitialized
+                ? AspectRatio(
+                    aspectRatio: value.aspectRatio,
+                    child: VideoPlayer(_controller),
+                  )
+                : const CircularProgressIndicator(),
       ),
     );
   }

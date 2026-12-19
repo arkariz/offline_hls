@@ -1,20 +1,29 @@
 # offline_hls
 
-Download an HLS (`.m3u8`) video stream on Android in the background and save
-it as **one `.mp4` file**, without FFmpeg.
+Download an HLS (`.m3u8`) video stream on Android in the background and keep it
+in one of two forms, without FFmpeg:
+
+1. **MP4 export**: one portable `.mp4` file.
+2. **Encrypted local HLS**: the segments stay HLS, re-encrypted at rest with a
+   per-asset key that is wrapped by the Android Keystore, with an optional
+   expiry. Played back through a loopback HTTP server, so any HLS player (for
+   example `video_player`) can use it.
 
 - **Background and resumable.** Runs under WorkManager, continues per segment,
   and survives the app being closed or the process being killed.
 - **No FFmpeg.** Segments are fetched and decrypted in Kotlin; the final remux
   uses Android's own `MediaExtractor` and `MediaMuxer`. Nothing is re-encoded.
+- **Both forms share one engine.** Playlist parsing, per-segment resume and
+  the failure model below are the same for both.
 - **Honest about failure.** Expired URLs, dropped connections and truncated
   segments each have a defined behaviour (below), and a fault-injection test
   suite checks it.
 
-> **Status: v0.1, Android only, not published.** The engine is covered by JVM
-> tests. The `MediaMuxer` step and real process kills are checked by hand on a
-> device ([`tool/device_checks.md`](tool/device_checks.md)); this repository does
-> not claim they have been run on any particular device. No performance numbers
+> **Status: v0.1, Android only, not published.** The engine, the encryption and
+> the loopback server are covered by JVM tests. The `MediaMuxer` step, the
+> Keystore wrapping, real process kills and playback in a real player are
+> checked by hand on a device ([`tool/device_checks.md`](tool/device_checks.md));
+> this repository does not claim they have been run on any particular device. No performance numbers
 > are published; see [`tool/bench/`](tool/bench/README.md) for how to measure
 > your own.
 
@@ -47,6 +56,59 @@ await hls.remove('episode-1'); // deletes segments and records, not a finished M
 final all = await hls.jobs(); // e.g. after the app restarted
 ```
 
+### Encrypted local HLS
+
+```dart
+await hls.saveEncrypted(
+  id: 'episode-1',
+  url: Uri.parse('https://example.com/video/master.m3u8'),
+  expiresIn: const Duration(days: 7), // optional, counted from completion
+);
+// Same status stream, pause, resume and remove as exportMp4. Wait for done.
+
+try {
+  final url = await hls.playbackUrl('episode-1'); // http://127.0.0.1:<port>/<token>/…/index.m3u8
+  controller = VideoPlayerController.networkUrl(url); // or any HLS player
+} on OfflineHlsException catch (e) {
+  // e.code: assetNotFound, assetIncomplete or assetExpired (the asset is deleted)
+}
+
+await hls.stopPlayback();             // closes the server and forgets the token
+final saved = await hls.assets();     // id, createdAt, expiresAt, sizeBytes, isExpired
+await hls.removeAsset('episode-1');
+```
+
+How it is stored: a random 16-byte content key per asset; every segment is
+AES-128-CBC encrypted (the HLS default IV, the media sequence number) into its
+own file `seg-<n>.ts.enc`; the key is kept only as AES-256-GCM ciphertext under
+a non-exportable Android Keystore key (`offline_hls_master`). The player gets a
+generated playlist with `#EXT-X-KEY` pointing at the server's `key` URL.
+
+The playback server listens on `127.0.0.1` only, answers GET only, and every
+URL carries a random per-session token (wrong token: 404). An expired asset
+answers 410 and its files are deleted.
+
+**Your app must allow cleartext HTTP to `127.0.0.1`**, because Android blocks
+it by default. Add a network security config such as the one in
+[`example/android/app/src/main/res/xml/network_security_config.xml`](example/android/app/src/main/res/xml/network_security_config.xml)
+and reference it from your manifest with `android:networkSecurityConfig`.
+
+#### What this protects, honestly
+
+It stops the files from being copied off the device and played elsewhere, and
+enforces expiry inside the app. It does **not** stop a determined user on a
+rooted device, or another process that learns the session token while playback
+is running. It is not DRM. Expiry is checked against the device clock, so a user who sets the clock back can extend it; enforce a hard limit on your server if that matters.
+
+Limits: **MPEG-TS segments only** in this form (a playlist with `#EXT-X-MAP`,
+i.e. fMP4/CMAF, fails with `unsupported_protocol`; MP4 export is unaffected),
+and only the one rendition the URL resolves to. While a download is running,
+the segment being fetched exists as a plaintext temporary file in the app's
+private storage until it is committed; after a process kill that file stays
+until the job runs again.
+
+### MP4 export details
+
 `outputPath` is an absolute path in storage your app owns, such as the app
 documents directory. The package does not write to MediaStore or the gallery.
 On other platforms every method throws `UnsupportedError`.
@@ -75,6 +137,7 @@ stream and shows progress.
 | Truncated or wrong-length segment | Rejected and fetched again, never appended. |
 | HTML (or other non-media) answer where a segment should be | Fails with `unexpected_content`. |
 | Source is AES-128 | Decrypted while downloading; each key is fetched once. |
+| fMP4 (`#EXT-X-MAP`) in the encrypted form | Fails with `unsupported_protocol`. |
 | SAMPLE-AES, or a `KEYFORMAT` other than `identity` | Fails with `unsupported_protocol`. |
 | Live stream (no `#EXT-X-ENDLIST`), non-HTTPS URL | Fails with `unsupported_protocol`. (Plain HTTP to `localhost` is allowed only when the host app is debuggable.) |
 | Out of storage | Fails with `no_space`. |
@@ -89,6 +152,7 @@ Error codes are available as `HlsErrorCode` constants: `url_expired`,
 - **No DRM.** Widevine and FairPlay content cannot be remuxed by an app. Use
   your player's own offline support (for example Media3 `DownloadService`).
 - **Android only.** There is no iOS implementation.
+- Encrypted local HLS is **not DRM** (see above) and supports MPEG-TS only.
 - **No transcoding.** The MP4 contains the source codecs; if Android's
   `MediaMuxer` cannot hold them, the job fails with `mux_failed`.
 - A master playlist is reduced to its **highest-bandwidth variant**. Separate
@@ -111,6 +175,10 @@ The pieces, in `android/src/main/kotlin/com/arkarizdev/offline_hls/`:
 - `engine/JobOutput`: what a job produces from the downloaded stream.
   `Mp4Output` repairs MPEG-TS continuity counters, remuxes with `MediaMuxer`
   into `<outputPath>.part`, and renames it into place.
+- `engine/EncryptedHlsOutput`, `engine/AssetStore`, `engine/KeyWrapper`,
+  `engine/LoopbackServer`: the encrypted form. `EncryptedHlsOutput` is a
+  `JobOutput` whose sink encrypts each committed segment into the asset
+  directory; `JobSpec.kind` selects the output.
 - `engine/JobStore`, `engine/JobRunner`, `engine/DownloadWorker`: persisted job
   records with generation tokens, the Android-free job logic (tested on the
   JVM), and the WorkManager worker around it.
@@ -129,6 +197,10 @@ cd android && ./gradlew :offline_hls:testDebugUnitTest
 
 Regenerate the Pigeon code with
 `dart run pigeon --input pigeons/offline_hls_api.dart`.
+
+The encrypted form is tested in `EncryptedHlsTest.kt` (round trip, playlist,
+nothing readable at rest, end to end through the loopback server, server
+security, kill and resume, fMP4 refusal).
 
 The fault-injection tests are in
 `android/src/test/kotlin/com/arkarizdev/offline_hls/engine/ChaosTest.kt`. They

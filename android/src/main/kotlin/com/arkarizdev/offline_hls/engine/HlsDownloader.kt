@@ -151,6 +151,10 @@ class HlsDownloader(
                 return saved.bytes
             }
             val media = loadMedia()
+            if (media.map != null && !sink.acceptsInitSegment) {
+                throw DownloadException("unsupported_protocol", "init segment (fMP4) not supported by this output")
+            }
+            sink.onPlaylist(media)
             var st = resumeState(saved, media)
             val n = media.segments.size
             val job = coroutineContext.job

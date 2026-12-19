@@ -494,6 +494,66 @@ data class HlsJobStatus (
     return "HlsJobStatus(id=$id, phase=$phase, receivedBytes=$receivedBytes, totalBytes=$totalBytes, totalIsEstimate=$totalIsEstimate, errorCode=$errorCode, outputPath=$outputPath)"
   }
 }
+
+/**
+ * A finished encrypted asset.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class OfflineAssetInfo (
+  val id: String,
+  /** Epoch milliseconds. */
+  val createdAt: Long,
+  /** Epoch milliseconds; null when the asset does not expire. */
+  val expiresAt: Long? = null,
+  /** Size of the stored (encrypted) segments. */
+  val sizeBytes: Long,
+  val isExpired: Boolean
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): OfflineAssetInfo {
+      val id = pigeonVar_list[0] as String
+      val createdAt = pigeonVar_list[1] as Long
+      val expiresAt = pigeonVar_list[2] as Long?
+      val sizeBytes = pigeonVar_list[3] as Long
+      val isExpired = pigeonVar_list[4] as Boolean
+      return OfflineAssetInfo(id, createdAt, expiresAt, sizeBytes, isExpired)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      id,
+      createdAt,
+      expiresAt,
+      sizeBytes,
+      isExpired,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as OfflineAssetInfo
+    return MessagesPigeonUtils.deepEquals(this.id, other.id) && MessagesPigeonUtils.deepEquals(this.createdAt, other.createdAt) && MessagesPigeonUtils.deepEquals(this.expiresAt, other.expiresAt) && MessagesPigeonUtils.deepEquals(this.sizeBytes, other.sizeBytes) && MessagesPigeonUtils.deepEquals(this.isExpired, other.isExpired)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.id)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.createdAt)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.expiresAt)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.sizeBytes)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.isExpired)
+    return result
+  }
+  override fun toString(): String {
+    return "OfflineAssetInfo(id=$id, createdAt=$createdAt, expiresAt=$expiresAt, sizeBytes=$sizeBytes, isExpired=$isExpired)"
+  }
+}
 private open class MessagesPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
@@ -505,6 +565,11 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
       130.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
           HlsJobStatus.fromList(it)
+        }
+      }
+      131.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let {
+          OfflineAssetInfo.fromList(it)
         }
       }
       else -> super.readValueOfType(type, buffer)
@@ -520,6 +585,10 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
         stream.write(130)
         writeValue(stream, value.toList())
       }
+      is OfflineAssetInfo -> {
+        stream.write(131)
+        writeValue(stream, value.toList())
+      }
       else -> super.writeValue(stream, value)
     }
   }
@@ -533,6 +602,12 @@ interface OfflineHlsHostApi {
    * unchanged. No effect while that job is running.
    */
   fun exportMp4(id: String, url: String, headers: Map<String, String>, outputPath: String)
+  /**
+   * Starts a job that keeps the stream as HLS re-encrypted at rest instead of
+   * an MP4. Same lifecycle as [exportMp4]. [expiresInMs] counts from
+   * completion; null means the asset never expires.
+   */
+  fun saveEncrypted(id: String, url: String, headers: Map<String, String>, expiresInMs: Long?)
   /** Stops the job but keeps the downloaded segments. */
   fun pause(id: String)
   /**
@@ -545,6 +620,21 @@ interface OfflineHlsHostApi {
    * file is not touched. Safe for unknown ids.
    */
   fun remove(id: String)
+  /**
+   * Starts (or reuses) the loopback server and returns the playlist URL of
+   * the asset. Throws a platform error with code `asset_not_found`,
+   * `asset_incomplete` or `asset_expired`.
+   */
+  fun playbackUrl(id: String): String
+  /** Closes the loopback server and forgets its token. */
+  fun stopPlayback()
+  /**
+   * Finished encrypted assets, expired ones included until they are requested
+   * or removed.
+   */
+  fun assets(): List<OfflineAssetInfo>
+  /** Deletes an asset and, if it is still downloading, its job. */
+  fun removeAsset(id: String)
   /** Every job the engine still has a record of. */
   fun jobs(): List<HlsJobStatus>
   /** Phase changes (immediately) and progress (at most twice per second). */
@@ -572,6 +662,27 @@ interface OfflineHlsHostApi {
             val outputPathArg = args[3] as String
             val wrapped: List<Any?> = try {
               api.exportMp4(idArg, urlArg, headersArg, outputPathArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.saveEncrypted$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as String
+            val urlArg = args[1] as String
+            val headersArg = args[2] as Map<String, String>
+            val expiresInMsArg = args[3] as Long?
+            val wrapped: List<Any?> = try {
+              api.saveEncrypted(idArg, urlArg, headersArg, expiresInMsArg)
               listOf(null)
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)
@@ -627,6 +738,72 @@ interface OfflineHlsHostApi {
             val idArg = args[0] as String
             val wrapped: List<Any?> = try {
               api.remove(idArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.playbackUrl$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              listOf(api.playbackUrl(idArg))
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.stopPlayback$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.stopPlayback()
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.assets$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.assets())
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.removeAsset$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              api.removeAsset(idArg)
               listOf(null)
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)
