@@ -1,0 +1,19 @@
+name: offline_hls_example
+description: Minimal app that exports a public HLS test stream to MP4 with offline_hls.
+publish_to: none
+
+environment:
+  sdk: ^3.13.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  offline_hls:
+    path: ../
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

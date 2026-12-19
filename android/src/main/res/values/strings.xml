@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shown in the system notification settings. Apps can override these in their own res/values. -->
+    <string name="offline_hls_channel_name">Video downloads</string>
+    <string name="offline_hls_notif_done">Download finished</string>
+    <string name="offline_hls_notif_failed">Download failed</string>
+</resources>

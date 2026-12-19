@@ -1,0 +1,224 @@
+package com.arkarizdev.offline_hls.engine
+
+import com.arkarizdev.offline_hls.HlsJobPhase
+import com.arkarizdev.offline_hls.HlsJobStatus
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
+
+/** What a job was asked to do. Persisted, so a new process can pick it up. */
+data class JobSpec(
+    val id: String,
+    val url: String,
+    val headers: Map<String, String>,
+    val outputPath: String,
+)
+
+/**
+ * Job storage under [root]/<sha256(id)>/. All mutations are serialized by one
+ * lock. Every owner (worker) carries a generation token; pause, remove, begin,
+ * resume and claim bump the generation, so a late write from an old worker is
+ * rejected.
+ *
+ * A job directory holds `spec.json`, `status.json`, the downloaded stream and
+ * the downloader's own resume state. It doubles as the work directory of the
+ * download.
+ */
+class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
+    private val lock = Any()
+    private val gens = ConcurrentHashMap<String, Long>()
+    private val latest = HashMap<String, HlsJobStatus>()
+
+    fun <T> withLock(block: () -> T): T = synchronized(lock, block)
+
+    fun dir(id: String): File = File(root, keyOf(id))
+
+    /** The downloaded, decrypted stream while the job runs. */
+    fun streamFile(id: String): File = File(dir(id), STREAM_FILE)
+    private fun specFile(id: String) = File(dir(id), "spec.json")
+    private fun statusFile(id: String) = File(dir(id), "status.json")
+
+    private fun bump(id: String): Long = gens.merge(id, 1L) { a, b -> a + b }!!
+
+    fun isCurrent(id: String, token: Long): Boolean = gens[id] == token
+
+    // --- reads ---
+
+    fun statusOf(id: String): HlsJobStatus? = synchronized(lock) { latest[id] ?: readStatus(statusFile(id)) }
+
+    fun listStatuses(): List<HlsJobStatus> = synchronized(lock) {
+        val dirs = root.listFiles { f -> f.isDirectory } ?: return emptyList()
+        dirs.mapNotNull { d ->
+            readStatus(File(d, "status.json"))?.also { st ->
+                // The process can die between `done` and finish(): do not leave the URL and segments behind.
+                if (st.phase == HlsJobPhase.DONE) d.listFiles { f -> f.name != "status.json" }?.forEach { it.deleteRecursively() }
+            }
+        }
+            .map { latest[it.id] ?: it }
+    }
+
+    fun readSpec(id: String): JobSpec? = synchronized(lock) {
+        try {
+            val f = specFile(id)
+            if (f.isFile) specFromJson(JSONObject(f.readText())) else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // --- mutations from the API (no token) ---
+
+    /**
+     * Replaces the spec and sets the status to [phase] (queued or waitingNetwork).
+     * Segments of an earlier run stay; the downloader decides whether they are
+     * still valid for the new URL.
+     */
+    fun begin(spec: JobSpec, phase: HlsJobPhase = HlsJobPhase.QUEUED): HlsJobStatus = synchronized(lock) {
+        val id = spec.id
+        dir(id).mkdirs()
+        bump(id)
+        writeAtomic(specFile(id), specToJson(spec).toString())
+        val st = fresh(id, phase)
+        put(id, st, persist = true)
+        st
+    }
+
+    /** Pauses; true when the status changed. */
+    fun pause(id: String): Boolean = synchronized(lock) {
+        bump(id)
+        val st = statusOf(id) ?: return false
+        if (st.phase !in ACTIVE) return false
+        // Progress numbers are throttled; when pausing use the real size.
+        put(id, st.copy(phase = HlsJobPhase.PAUSED, receivedBytes = existingBytes(id), errorCode = null), persist = true)
+        true
+    }
+
+    /**
+     * Sets [phase] with the stored spec, optionally with a new URL; null when
+     * there is no spec. Also used to enqueue again.
+     */
+    fun resume(id: String, phase: HlsJobPhase = HlsJobPhase.QUEUED, newUrl: String? = null): HlsJobStatus? = synchronized(lock) {
+        val spec = readSpec(id) ?: return null
+        bump(id)
+        if (newUrl != null && newUrl != spec.url) writeAtomic(specFile(id), specToJson(spec.copy(url = newUrl)).toString())
+        val st = fresh(id, phase)
+        put(id, st, persist = true)
+        st
+    }
+
+    /** Deletes everything without emitting. */
+    fun remove(id: String) = synchronized(lock) {
+        bump(id)
+        latest.remove(id)
+        dir(id).deleteRecursively()
+        Unit
+    }
+
+    // --- mutations from the worker (with token) ---
+
+    /** The worker takes ownership; null when it has nothing to run. */
+    fun claim(id: String): Long? = synchronized(lock) {
+        val st = statusOf(id) ?: return null
+        if (st.phase !in ACTIVE || !specFile(id).isFile) return null
+        bump(id)
+    }
+
+    fun write(id: String, token: Long, status: HlsJobStatus, persist: Boolean): Boolean =
+        synchronized(lock) {
+            if (!alive(id, token)) return false
+            put(id, status, persist)
+            true
+        }
+
+    /** After done: only status.json stays. */
+    fun finish(id: String, token: Long): Boolean = synchronized(lock) {
+        if (!alive(id, token)) return false
+        dir(id).listFiles { f -> f.name != "status.json" }?.forEach { it.deleteRecursively() }
+        true
+    }
+
+    // --- internal ---
+
+    private fun alive(id: String, token: Long) = gens[id] == token && dir(id).isDirectory
+
+    private fun fresh(id: String, phase: HlsJobPhase) =
+        HlsJobStatus(id, phase, existingBytes(id), null, false, null, null)
+
+    private fun put(id: String, st: HlsJobStatus, persist: Boolean) {
+        latest[id] = st
+        if (persist) writeAtomic(statusFile(id), statusToJson(st).toString())
+        sink(st)
+    }
+
+    private fun existingBytes(id: String): Long = streamFile(id).let { if (it.isFile) it.length() else 0L }
+
+    private fun readStatus(f: File): HlsJobStatus? = try {
+        if (f.isFile) statusFromJson(JSONObject(f.readText())) else null
+    } catch (e: Exception) {
+        null
+    }
+
+    companion object {
+        const val STREAM_FILE = "stream.bin"
+
+        val ACTIVE = setOf(HlsJobPhase.QUEUED, HlsJobPhase.WAITING_NETWORK, HlsJobPhase.DOWNLOADING, HlsJobPhase.MUXING)
+
+        fun keyOf(id: String): String =
+            MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
+        private fun writeAtomic(target: File, text: String) {
+            val tmp = File(target.parentFile, target.name + ".tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: IOException) {
+                tmp.delete()
+                throw e
+            }
+        }
+
+        fun statusToJson(s: HlsJobStatus): JSONObject = JSONObject()
+            .put("id", s.id)
+            .put("phase", s.phase.name)
+            .put("received", s.receivedBytes)
+            .put("total", s.totalBytes ?: JSONObject.NULL)
+            .put("estimate", s.totalIsEstimate)
+            .put("error", s.errorCode ?: JSONObject.NULL)
+            .put("output", s.outputPath ?: JSONObject.NULL)
+
+        fun statusFromJson(j: JSONObject): HlsJobStatus = HlsJobStatus(
+            id = j.getString("id"),
+            phase = HlsJobPhase.valueOf(j.getString("phase")),
+            receivedBytes = j.getLong("received"),
+            totalBytes = if (j.isNull("total")) null else j.getLong("total"),
+            totalIsEstimate = j.optBoolean("estimate", false),
+            errorCode = if (j.isNull("error")) null else j.getString("error"),
+            outputPath = if (j.isNull("output")) null else j.getString("output"),
+        )
+
+        fun specToJson(s: JobSpec): JSONObject = JSONObject()
+            .put("id", s.id)
+            .put("url", s.url)
+            .put("headers", JSONObject(s.headers))
+            .put("outputPath", s.outputPath)
+
+        fun specFromJson(j: JSONObject): JobSpec {
+            val h = j.getJSONObject("headers")
+            return JobSpec(
+                id = j.getString("id"),
+                url = j.getString("url"),
+                headers = h.keys().asSequence().associateWith { h.getString(it) },
+                outputPath = j.getString("outputPath"),
+            )
+        }
+    }
+}

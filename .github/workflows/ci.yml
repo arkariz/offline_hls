@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: |
+          flutter pub get
+          cd example && flutter pub get
+
+      - name: Generated Pigeon code is up to date
+        run: |
+          dart run pigeon --input pigeons/offline_hls_api.dart
+          git diff --exit-code -- lib/src/messages.g.dart android/src/main/kotlin/com/arkarizdev/offline_hls/Messages.g.kt
+
+      - name: Analyze
+        run: |
+          flutter analyze
+          cd example && flutter analyze
+
+      - name: Dart tests
+        run: flutter test
+
+      - name: Prepare the example's Gradle wrapper
+        run: cd example && flutter build apk --config-only --debug
+
+      - name: JVM tests (engine and chaos tests)
+        run: cd example/android && ./gradlew :offline_hls:testDebugUnitTest --console=plain
