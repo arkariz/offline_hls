@@ -9,8 +9,23 @@
   `tool/device_checks.md`. The process-death procedure there now uses
   `kill -9`, because `am kill` does nothing while the worker holds its
   foreground service.
-- Documented: an HTTP proxy on the device breaks loopback playback unless
-  `127.0.0.1` is in its bypass list.
+- Fix: MP4 export failed with `mux_failed` on devices whose extractor puts the
+  H.264 SPS and PPS together in `csd-0` (seen on a Qualcomm Xiaomi, Android
+  14). The remuxer now splits them into `csd-0` and `csd-1`.
+- Fix: on Android 10 the extractor gave several AAC frames one timestamp and
+  shifted the rest of the audio 87 ms early. The remuxer now spaces AAC frames
+  by one frame duration when they arrive early.
+- Fix: a device HTTP proxy no longer breaks playback. `playbackUrl()` installs
+  a `ProxySelector` that sends loopback addresses direct.
+- CI builds the example release APK and checks that R8 kept the constructors
+  of `WorkDatabase_Impl` and `DownloadWorker` (`tool/check_release_dex.sh`).
+- Device checks repeated on a Xiaomi POCO F4 (Android 14) and an Android 10
+  emulator, including a process kill on a release build; results in
+  `tool/device_checks.md`.
+- Documented: after an expiry during playback the player's retry gets 404, so
+  the app sees `assetNotFound`.
+- `tool/bench/run_bench.sh` now runs the benchmark; first results in
+  `tool/bench/README.md`.
 
 ## 0.1.0
 

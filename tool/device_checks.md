@@ -292,3 +292,128 @@ the job continued without a tap and finished.
 Still open: a physical device, an older API level (29 to 33), the
 notification with the permission denied, the clock-change route to the 410,
 and the process-kill check on a release build.
+
+### 2026-12-19, Xiaomi POCO F4 (Android 14) and Android Emulator (API 29)
+
+- Physical device: Xiaomi `22021211RG` (POCO F4, Qualcomm), Android 14
+  (API 34), build `UKQ1.231207.002`, not rooted, connected over USB.
+- Emulator: AVD `offline_hls_api29`, system image
+  `system-images;android-29;google_apis;arm64-v8a`, model
+  `Android SDK built for arm64`, Android 10 (API 29), build
+  `QSR1.211112.011`. This image allows `adb root`, which the clock and
+  release-build checks below needed. Host: macOS on Apple silicon.
+- Flutter 3.47.5, AGP 9.1.0, commit `d25adb6` plus the changes listed under
+  "Fixes" below; the checks were repeated after each fix.
+- Same stream and inspection tools as the API 37 run. The temporary example
+  changes (print the `playbackUrl`, "Seek +5 min", play the exported MP4) were
+  used again and are not committed.
+
+| # | Check | Xiaomi, API 34 | Emulator, API 29 |
+|---|---|---|---|
+| 1 | MP4 remux, and the MP4 plays | **Failed** (`mux_failed`), fixed, now pass | Pass for video; audio timestamps **wrong**, fixed, now pass |
+| 2 | Process kill mid-download and mid-mux, no refetch | Pass (debug build) | Pass, debug and release builds |
+| 3 | Foreground notification | Pass; with the permission revoked the job still runs | Pass |
+| 4 | Keystore wrapping, unwrap in a fresh process | Pass | Pass |
+| 5 | Encrypted asset plays from `playbackUrl()` | Pass, also with a device HTTP proxy set (after the fix) | Pass, also with a device HTTP proxy set |
+| 6 | Expired asset answers 410, directory deleted | Not repeated | Pass by moving the clock 8 days ahead; see the note |
+| 7 | Pulled asset directory not playable, no raw key | Pass | Pass |
+| 8 | Build the example APK | Debug and release pass; release dex check passes | Debug and release pass |
+| – | Network loss | Pass; the phase showed `queued`, not `waitingNetwork` | Not run |
+
+**Fixes made in this round.**
+
+- *AVC codec data on Qualcomm (check 1, Xiaomi).* Export failed every time
+  with `mux_failed`; logcat showed `E Utils: csd0 too small` and, at stop,
+  `E MPEG4Writer: Missing codec specific data`. This device's `MediaExtractor`
+  returns the H.264 SPS and PPS together in `csd-0` and no `csd-1`, and
+  `MediaMuxer` builds the `avcC` box only from the pair. `Mp4Remuxer` now
+  splits such a `csd-0` into SPS (`csd-0`) and PPS (`csd-1`) before
+  `addTrack` (`AvcCsd`, tested in `AvcCsdTest` with the bytes from this
+  device).
+- *AAC timestamps on API 29 (check 1, emulator).* The MP4 had all 53,945
+  video packets identical to the API 37 reference, but audio frames 3 to 5
+  shared one timestamp and every later frame was 87 ms (two frames) early;
+  `ffmpeg` warned `non monotonically increasing dts`. The remuxer only bumped
+  equal timestamps by 1 µs. `Mp4Remuxer` now spaces AAC frames that arrive
+  more than half a frame early by one frame duration (`AudioTiming`, tested in
+  `AudioTimingTest`). After the fix the audio of both devices' MP4s matches
+  the source segment's timestamps within 0.02 ms, the API 29 MP4 decodes with
+  no warnings, and the Xiaomi video packets are unchanged.
+- *Device HTTP proxy (check 5).* Fixed as described in the README: the
+  plugin installs a `ProxySelector` that sends loopback addresses direct. With
+  a global proxy set on both devices, playback worked and the proxy carried
+  0 bytes during playback.
+
+**1. MP4.** Xiaomi, after the fix: 50,766,985 bytes; `h264` 53,946 frames,
+1799.9986 s; `aac` 38,760 frames, 1800.0109 s. All 53,945 video packets match
+the API 37 MP4 byte for byte (`framemd5`); this device's extractor adds one
+final frame. It plays in `video_player` and seeks to the last frame (053945).
+`ffmpeg` notes the vendor metadata box `com.video.file.type` and one truncated
+SEI, neither of which affects playback. Emulator API 29, after the fix: video
+packets identical to the API 37 reference, audio as above.
+
+**2. Process death.**
+
+- Xiaomi (debug build, `run-as ... kill -9`): kill 1 at 8,088,888 bytes
+  (segment 28); a new process resumed at once. Kill 2 during `muxing`; the
+  process stayed dead about 3.5 min, then the job finished `done`. The app's
+  received bytes from `dumpsys netstats` (per UID) rose by 55,899,924 for
+  52,352,924 bytes of media; the 3.5 MB difference is in-flight segments and
+  TLS, well below the 8 MB a refetch would add. The MP4 is identical to a run
+  without kills. (A global proxy cannot count bytes here: the process
+  restarted by WorkManager did not use it.)
+- Emulator, debug build (`adb root`, `kill -9`): kill at 8,379,348 bytes and
+  again during `muxing`; done, and the proxy carried 52,816,631 bytes.
+- Emulator, **release** build (`adb root`, `kill -9`): kill at 11,581,176
+  bytes; the app reopened 25 s later and the job finished `done`; the proxy
+  carried 53,420,824 bytes, so the first 11.6 MB were not fetched again. This
+  closes the release-build gap from the API 37 run.
+
+**3. Notification.** Both devices showed the foreground notification with the
+job id and progress, then "Download finished". On the Xiaomi with
+`POST_NOTIFICATIONS` revoked, `SystemForegroundService` still ran and Save
+encrypted finished `done`; whether anything appeared in the shade was not
+checked.
+
+**4 and 7. Keystore and pulled files.** On both devices `asset.json` holds a
+44-byte `wrappedKey`. The directory pulled with `run-as ... tar` has 184
+files: `asset.json`, `playlist.json`, `progress.json` and `seg-N.ts.enc`.
+`ffprobe` rejects the segments (`Invalid data found when processing input`).
+The 16-byte key, fetched from the loopback server for comparison, is not in
+any pulled file as raw bytes, hex or base64. Wrong token: 404; POST: 405.
+Segments served by the loopback server, decrypted with that key, are
+identical to the source segments. After `kill -9` the app was reopened and
+Play offline worked in the new process, so the key was unwrapped from the
+Keystore.
+
+**5. Playback.** Plays with audio on both devices; on the Xiaomi, seeking
+10 minutes in works. The API 29 emulator draws a noise stripe at the right edge of the
+video; the same asset is clean on the Xiaomi and on API 37, so it is the
+emulator's decoder.
+
+**6. Expiry (API 29, clock route).** With `auto_time` off, the clock was set
+8 days ahead while the asset (7-day expiry) was playing. On the next seek the
+player stopped with a source error and the asset directory (184 files) was
+deleted. The error the player reported was **404**, not 410: the first
+request after expiry got the 410 and deleted the files, the player retried,
+and the retry found no asset. So an app that checks the error after a
+mid-playback expiry sees the asset as missing, not as expired. The clock was
+restored afterwards.
+
+**Network loss (Xiaomi).** Wi-Fi and mobile data were turned off at 6.6 MB.
+The phase stayed `queued` for the 20 s without a network, then the job
+continued without a tap and finished `done` 21 s after the network returned.
+WorkManager stopped the worker as soon as Wi-Fi dropped; the phase is decided
+once at that moment, when mobile data was probably still the default network,
+and is not updated while the job waits. Only the label is affected.
+
+**8. Builds.** `flutter build apk --release` passes, and
+`tool/check_release_dex.sh` finds the `WorkDatabase_Impl` and
+`DownloadWorker` constructors (CI runs the same check). The release APK
+installed on both devices ran Export MP4, Save encrypted and Play offline.
+
+Still open: an Android 11 to 13 device, a physical device other than this
+Xiaomi, the 410 route on a physical device, and seeing the notification in
+the shade with the permission denied. The phase shown during a network
+outage, and the 404 after a mid-playback expiry, are recorded above and were
+left as they are.

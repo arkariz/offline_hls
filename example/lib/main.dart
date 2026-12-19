@@ -6,9 +6,15 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 /// Apple's public HLS example stream, lowest-bandwidth video variant.
+/// `tool/bench/run_bench.sh` replaces it with `--dart-define=OFFLINE_HLS_STREAM=<url>`.
 final _streamUrl = Uri.parse(
-  'https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/gear1/prog_index.m3u8',
+  const String.fromEnvironment('OFFLINE_HLS_STREAM').isNotEmpty
+      ? const String.fromEnvironment('OFFLINE_HLS_STREAM')
+      : 'https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/gear1/prog_index.m3u8',
 );
+
+/// Set by `tool/bench/run_bench.sh`: log every status so the benchmark can time the job.
+const _bench = bool.fromEnvironment('OFFLINE_HLS_BENCH');
 
 const _jobId = 'bipbop';
 const _encryptedId = 'bipbop-encrypted';
@@ -45,7 +51,10 @@ class _ExportPageState extends State<ExportPage> {
     super.initState();
     _subscription = _hls.statusStream
         .where((s) => s.id == _jobId || s.id == _encryptedId)
-        .listen((s) => setState(() => _status = s));
+        .listen((s) {
+      if (_bench) debugPrint('offline_hls_bench ${s.phase.name} ${s.receivedBytes}');
+      setState(() => _status = s);
+    });
     // The job may have been started by an earlier run of the app.
     _hls.jobs().then((jobs) {
       final mine = jobs.where((j) => j.id == _jobId || j.id == _encryptedId);
