@@ -76,5 +76,10 @@ jobs:
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
           cd example/ios
-          xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$UDID" | tail -n 40
-          exit ${PIPESTATUS[0]}
+          set +e
+          xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$UDID" \
+            -parallel-testing-enabled NO > xcodebuild.log 2>&1
+          status=$?
+          grep -E "error:|Test Case .* (failed|passed)|Executed [0-9]+ tests" xcodebuild.log | tail -n 120
+          [ $status -eq 0 ] || tail -n 60 xcodebuild.log
+          exit $status
