@@ -35,17 +35,25 @@ internal object Mp4Remuxer {
         copyTracks(inputs, out, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4, rotationOf(src), job)
     }
 
+    /** See [AvcCsd]: give MediaMuxer SPS in csd-0 and PPS in csd-1. */
+    private fun splitCombinedAvcCsd(tf: MediaFormat) {
+        if (tf.getString(MediaFormat.KEY_MIME) != MediaFormat.MIMETYPE_VIDEO_AVC) return
+        if (tf.containsKey("csd-1") || !tf.containsKey("csd-0")) return
+        val csd0 = tf.getByteBuffer("csd-0") ?: return
+        val bytes = ByteArray(csd0.remaining()).also { csd0.duplicate().get(it) }
+        val (sps, pps) = AvcCsd.split(bytes) ?: return
+        tf.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+        tf.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+    }
+
     /** [optional]: a missing track is skipped, not an error. */
     private class Input(val file: File, val prefix: String, val optional: Boolean = false)
 
-    private class Src(val ex: MediaExtractor, val muxTrack: Int, var buf: ByteBuffer, val audio: Boolean, val aac: Boolean) {
-        var lastTime = -1L
-    }
+    /** [timing]: null for video, whose timestamps (B-frames) are legitimately non-monotonic. */
+    private class Src(val ex: MediaExtractor, val muxTrack: Int, var buf: ByteBuffer, val timing: AudioTiming?, val aac: Boolean)
 
     private fun write(muxer: MediaMuxer, s: Src, info: MediaCodec.BufferInfo, offset: Int, size: Int, time: Long, flags: Int) {
-        // Audio timestamps must strictly increase; video (B-frames) is legitimately non-monotonic.
-        val ts = if (s.audio && time <= s.lastTime) s.lastTime + 1 else time
-        s.lastTime = ts
+        val ts = s.timing?.next(time) ?: time
         info.set(offset, size, ts, flags)
         muxer.writeSampleData(s.muxTrack, s.buf, info)
     }
@@ -67,9 +75,14 @@ internal object Mp4Remuxer {
                     ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true
                 } ?: if (inp.optional) continue else throw MuxException("no $prefix track")
                 val tf = ex.getTrackFormat(idx)
+                splitCombinedAvcCsd(tf)
                 val maxIn = if (tf.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) tf.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0
                 ex.selectTrack(idx)
-                srcs += Src(ex, muxer.addTrack(tf), ByteBuffer.allocate(maxOf(DEFAULT_BUF, maxIn)), prefix == "audio/", tf.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC)
+                val aac = tf.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC
+                val timing = if (prefix != "audio/") null else AudioTiming(
+                    if (aac && tf.containsKey(MediaFormat.KEY_SAMPLE_RATE)) AudioTiming.aacFrameUs(tf.getInteger(MediaFormat.KEY_SAMPLE_RATE)) else 1.0,
+                )
+                srcs += Src(ex, muxer.addTrack(tf), ByteBuffer.allocate(maxOf(DEFAULT_BUF, maxIn)), timing, aac)
             }
             if (rotation != 0) {
                 try {
