@@ -45,3 +45,9 @@ jobs:
 
       - name: JVM tests (engine and chaos tests)
         run: cd example/android && ./gradlew :offline_hls:testDebugUnitTest --console=plain
+
+      - name: Release build keeps runtime-required classes
+        run: |
+          cd example && flutter build apk --release
+          cd ..
+          tool/check_release_dex.sh example/build/app/outputs/flutter-apk/app-release.apk
