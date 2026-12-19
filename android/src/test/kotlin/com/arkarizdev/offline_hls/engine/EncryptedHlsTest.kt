@@ -2,9 +2,9 @@ package com.arkarizdev.offline_hls.engine
 
 import com.arkarizdev.offline_hls.HlsJobPhase
 import java.io.File
-import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.Socket
+import java.net.SocketException
 import java.net.URL
 import java.util.Random
 import javax.crypto.Cipher
@@ -231,7 +231,8 @@ class EncryptedHlsTest {
         try {
             Socket("127.0.0.1", port).close()
             fail("connection should be refused after stop")
-        } catch (e: ConnectException) {
+        } catch (e: SocketException) {
+            // Refused (ConnectException), or reset while the listening socket closes (seen on Linux CI).
         }
     }
 
