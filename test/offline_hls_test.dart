@@ -195,7 +195,7 @@ void main() {
     expect(host.calls, ['stopPlayback', 'removeAsset x']);
   });
 
-  test('throws UnsupportedError off Android', () async {
+  test('throws UnsupportedError on unsupported platforms', () async {
     final off = OfflineHls.withHostApi(host, supported: false);
     expect(() => off.pause('a'), throwsUnsupportedError);
     expect(() => off.jobs(), throwsUnsupportedError);
@@ -209,5 +209,18 @@ void main() {
           id: 'a', url: Uri.parse('https://e.test/x.m3u8'), outputPath: '/v'),
       throwsUnsupportedError,
     );
+  });
+
+  test('exportMp4 throws UnsupportedError on iOS before reaching the host',
+      () async {
+    final ios = OfflineHls.withHostApi(host, mp4Supported: false);
+    expect(
+      () => ios.exportMp4(
+          id: 'a', url: Uri.parse('https://e.test/x.m3u8'), outputPath: '/v'),
+      throwsA(isA<UnsupportedError>().having(
+          (e) => e.message, 'message', 'exportMp4 is not supported on iOS yet.')),
+    );
+    await ios.saveEncrypted(id: 'a', url: Uri.parse('https://e.test/x.m3u8'));
+    expect(host.calls, ['saveEncrypted a https://e.test/x.m3u8 {} null']);
   });
 }

@@ -30,7 +30,7 @@ jobs:
       - name: Generated Pigeon code is up to date
         run: |
           dart run pigeon --input pigeons/offline_hls_api.dart
-          git diff --exit-code -- lib/src/messages.g.dart android/src/main/kotlin/com/arkarizdev/offline_hls/Messages.g.kt
+          git diff --exit-code -- lib/src/messages.g.dart android/src/main/kotlin/com/arkarizdev/offline_hls/Messages.g.kt ios/offline_hls/Sources/offline_hls/Messages.g.swift
 
       - name: Analyze
         run: |
@@ -51,3 +51,30 @@ jobs:
           cd example && flutter build apk --release
           cd ..
           tool/check_release_dex.sh example/build/app/outputs/flutter-apk/app-release.apk
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: |
+          flutter pub get
+          cd example && flutter pub get
+
+      - name: Build the example for the simulator
+        run: cd example && flutter build ios --simulator --debug
+
+      - name: XCTest (engine, loopback server, Keychain)
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          cd example/ios
+          xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$UDID" | tail -n 40
+          exit ${PIPESTATUS[0]}

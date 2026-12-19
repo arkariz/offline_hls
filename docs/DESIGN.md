@@ -1,6 +1,7 @@
 # offline_hls — design
 
-Status: v0.1 scope, Android only. iOS is not supported yet and the Dart API says so at runtime.
+Status: v0.1 scope. Android supports everything below. iOS supports the encrypted local HLS form only
+(see [iOS](#ios)); `exportMp4` throws `UnsupportedError` there. Other platforms throw at runtime.
 
 ## What it is
 
@@ -33,7 +34,7 @@ across process death.
 
 - **DRM content (Widevine, FairPlay).** It cannot be remuxed or re-encrypted by an app. Use the
   player's own offline support (Media3 `DownloadService`, `AVAssetDownloadTask`) for that.
-- DASH, iOS, prefetch for feeds, subtitles and alternate audio tracks, storage quotas. Possible later.
+- DASH, MP4 export on iOS, prefetch for feeds, subtitles and alternate audio tracks, storage quotas. Possible later.
 - Transcoding. Output is a remux of the source codecs; nothing is re-encoded.
 
 ## Engine
@@ -95,3 +96,101 @@ session token while playback is running. It is not DRM. Expiry is checked agains
   twice.
 - **Device-only** (run locally, not in CI): MP4 remux with MediaMuxer, Keystore wrapping, real process
   kill via `adb`, and the benchmark in `tool/bench/`.
+
+## iOS
+
+Scope of the first iOS version: the encrypted local HLS form (`saveEncrypted`, `playbackUrl`,
+`stopPlayback`, `assets`, `removeAsset`, and `pause`/`resume`/`remove`/`jobs`/`statusStream` for
+those jobs), with the same Dart API and the same observable behaviour as Android. Minimum iOS 15.
+The Dart ↔ native layer is Pigeon with Swift output (same API file, `Messages.g.swift`); the Dart
+side throws `UnsupportedError('exportMp4 is not supported on iOS yet.')` for `exportMp4` before
+reaching native, and the Swift side answers it with the error code `unsupported`.
+
+```
+Dart API ──Pigeon──► OfflineHlsPlugin ──► DownloadEngine (actor) ──► background URLSession
+                                              │  playlist → plan.json, one download task per segment,
+                                              │  each finished segment: AES-128 source decrypt → re-encrypt
+                                              └─► EncryptedHlsOutput (journal in progress.json) → asset.json
+JobStore (JSON on disk): spec.json, status.json, plan.json; loopback server on NWListener.
+```
+
+Differences from Android, and why:
+
+- **Background: a background `URLSession`, not WorkManager.** The identifier is
+  `offline_hls.<bundle id>`. iOS has no equivalent of a worker that the app schedules and the system
+  restarts; instead the system runs the transfers itself and relaunches the app to deliver them. So
+  the engine enqueues one download task per remaining segment at once; segments are independent
+  files and are processed **as they complete, in any order** (Android commits strictly in order).
+  After each segment the journal (`progress.json`) is rewritten, so a killed and relaunched
+  process continues with the segments that are not committed and does not fetch finished ones
+  again. The media playlist is stored as `plan.json` in the job directory, so a relaunched process
+  reattaches to running tasks (`getAllTasks`, matched by the task description
+  `<job>|<runId>|<segment>`) without fetching the playlist again. A download that finished while the
+  app was not running is waiting as a file in the job directory and is committed when the engine
+  starts. The plugin implements `application(_:handleEventsForBackgroundURLSession:completionHandler:)`
+  through `FlutterApplicationLifeCycleDelegate`; the stored completion handler is called from
+  `urlSessionDidFinishEvents(forBackgroundURLSession:)`. The session is created through an injectable
+  factory, so tests use a default session against a local server.
+- **No absolute paths are trusted after a relaunch.** iOS can change the path of the app's data
+  container (its UUID) when the app is updated, so the asset directory and a status's `outputPath`
+  are derived from the job id (`<Application Support>/offline_hls_assets/<sha256(id)>`) each time,
+  never read back from `spec.json` or `status.json`.
+- **Resume rules are the same.** An existing id keeps its segments when the stream is unchanged. A
+  new URL is accepted only if one stored segment, fetched again from the new URL, has the same
+  SHA-256 (Android compares the first segment; on iOS segments finish in any order, so the first one
+  that was committed is used). A different stream count, total duration (more than 0.5 s) or media
+  sequence starts over, keeping the content key.
+- **Retries and `waitingNetwork`.** A segment is retried three times (1 s, 3 s, 9 s). When that is
+  spent the job is retried after 10 s, 20 s, ... up to five attempts, then fails with `network`;
+  this replaces WorkManager's backoff and its timers do not run while the app is suspended. An
+  `NWPathMonitor` decides the idle phase: while the app runs, waiting jobs move between `queued`
+  and `waitingNetwork`, and a job is not started without a network. A download already running
+  when the network drops keeps showing `downloading` while the system waits for connectivity
+  (Android stops the worker and shows `waitingNetwork`).
+- **No foreground service or notification.** The system owns the transfer.
+- **Key wrapping: Keychain, not the Android Keystore.** A random 256-bit master key is kept as a
+  `kSecClassGenericPassword` (service `offline_hls`, account `offline_hls_master`,
+  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronised, so it is not restored to
+  another device). The content key is wrapped with AES-256-GCM (CryptoKit); the wrapped form is
+  `nonce(12) || ciphertext || tag(16)`, the same layout as Android. The master key is not
+  non-exportable the way a Keystore key is: it is in app memory while wrapping. `KeyWrapper` is a
+  protocol so tests use a fake; the Keychain implementation has a round-trip test on a simulator.
+- **Storage.** `Application Support/offline_hls_jobs` and `offline_hls_assets`, excluded from
+  backup (`isExcludedFromBackup`), file protection `completeUntilFirstUserAuthentication` so
+  downloads continue while the device is locked. The asset directory is the SHA-256 of the id, and
+  `asset.json` has the same fields as on Android (wrapped key in base64, `createdAt`, `expiresAt`,
+  `mediaSequence`, per-segment duration and size), with segments `seg-<n>.ts.enc`. The `expired`
+  tombstone works exactly as on Android: the marker is written first, then the other files are
+  deleted; the server answers 410 for a tombstoned directory (and re-checks it when a lookup fails);
+  `playbackUrl` keeps throwing `asset_expired`; `removeAsset` or saving the id again clears it.
+- **Crypto.** Segments are re-encrypted with AES-128-CBC, PKCS7, IV = media sequence number as 16
+  bytes big-endian (CommonCrypto, streaming). A segment's plaintext exists only as the downloaded
+  file in the job directory until it is committed.
+- **Source streams.** Same as Android for the encrypted form: master playlist → highest
+  `BANDWIDTH`; AES-128 is decrypted while downloading (each key fetched once per run, over a normal
+  session); SAMPLE-AES, a `KEYFORMAT` other than `identity`, and `#EXT-X-MAP` (fMP4) fail with
+  `unsupported_protocol`; HTTPS only (plain HTTP to `localhost`/`127.0.0.1` in debug builds).
+  `Cookie` and `Authorization` are never sent to another host, including after a redirect.
+- **Loopback server.** `NWListener` bound to `127.0.0.1` on a random port, random 128-bit token,
+  `http://127.0.0.1:<port>/<token>/<sha256(id)>/index.m3u8`. Same routes and status codes as the
+  Android server (GET only, 405 with `Allow: GET`, 404 for a wrong token or unknown asset, `key`
+  with `Cache-Control: no-store`, 410 for expired and tombstoned). There is no `Range` support:
+  `AVPlayer` played an asset in the simulator without it. The app must allow it in App Transport
+  Security: `NSAppTransportSecurity` → `NSAllowsLocalNetworking` = `true`.
+- **Not done on iOS (yet): MP4 export.** `AVFoundation` cannot read MPEG-TS segments, so it would
+  need a TS demuxer written for the purpose (for example feeding `AVAssetWriter` without
+  re-encoding). Not part of this version.
+
+### Testing (iOS)
+
+XCTest in `example/ios/RunnerTests`, run on a simulator with `xcodebuild test` (they run inside the
+Runner app, which is also what allows plain HTTP to `127.0.0.1` and the Keychain): playlist parsing,
+re-encryption round trip with IV = sequence, asset store and tombstone, loopback server routes, job
+store generations, and end-to-end downloads against an in-process `NWListener` HTTP server with a
+default `URLSession`: master → AES-128 source → ready asset → segments served and decrypted equal
+the source; resume in a new store/engine over the same files without fetching finished segments;
+resume with a new URL for the same and for another stream; retry of broken answers; refusal of
+SAMPLE-AES, fMP4 and HTML. **Not covered by automated tests or run on a device:** the system
+relaunching the app for background events, the completion-handler path, device lock, and force
+quit. The example app was run once on a simulator (download, `AVPlayer` playback, kill and
+relaunch in the middle of a download).

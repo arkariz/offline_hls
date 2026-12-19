@@ -1,5 +1,24 @@
 ## Unreleased
 
+- iOS support (iOS 15+) for the **encrypted local HLS** form: `saveEncrypted`,
+  `playbackUrl`, `stopPlayback`, `assets`, `removeAsset`, `pause`, `resume`,
+  `remove`, `jobs` and `statusStream`, with the same Dart API and behaviour as
+  Android. Downloads run in a background `URLSession` and resume per segment
+  after the app is killed; content keys are wrapped by a Keychain master key
+  (AES-256-GCM); playback goes through a loopback server on `NWListener`.
+  `exportMp4` is **not** implemented on iOS yet and throws `UnsupportedError`
+  (Dart) / the error code `unsupported` (native). The app must allow
+  `NSAllowsLocalNetworking` for playback (see the README). Not verified on a
+  physical device. The Pigeon API gained Swift output; the Dart and Kotlin
+  generated files are unchanged.
+- `OfflineHls.withHostApi` takes `mp4Supported` for tests.
+- iOS derives asset paths from the job id on every launch instead of reading
+  stored absolute paths, because iOS can move the app's data container (found
+  on the simulator: after a reinstall the engine kept writing to the old
+  container).
+- The example app builds for iOS (the Export MP4 button reports
+  `UnsupportedError` there).
+
 - Fix: release builds crashed at startup with
   `NoSuchMethodException: androidx.work.impl.WorkDatabase_Impl.<init>` because
   R8 full mode removed the constructor (WorkManager 2.10 depends on Room 2.6.1,

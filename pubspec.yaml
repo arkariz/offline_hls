@@ -1,7 +1,8 @@
 name: offline_hls
 description: >-
-  Background, resumable HLS downloads for Android, exported to a single MP4
-  without FFmpeg. Survives process death and expired URLs.
+  Background, resumable HLS downloads, exported to a single MP4 without FFmpeg
+  (Android) or kept as encrypted local HLS (Android and iOS). Survives process
+  death and expired URLs.
 version: 0.1.0
 repository: https://github.com/arkariz/offline_hls
 publish_to: none
@@ -25,4 +26,6 @@ flutter:
     platforms:
       android:
         package: com.arkarizdev.offline_hls
+        pluginClass: OfflineHlsPlugin
+      ios:
         pluginClass: OfflineHlsPlugin

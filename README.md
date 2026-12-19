@@ -1,16 +1,26 @@
 # offline_hls
 
-Download an HLS (`.m3u8`) video stream on Android in the background and keep it
-in one of two forms, without FFmpeg:
+Download an HLS (`.m3u8`) video stream in the background and keep it in one of
+two forms, without FFmpeg:
 
-1. **MP4 export**: one portable `.mp4` file.
-2. **Encrypted local HLS**: the segments stay HLS, re-encrypted at rest with a
-   per-asset key that is wrapped by the Android Keystore, with an optional
+1. **MP4 export** (Android only): one portable `.mp4` file.
+2. **Encrypted local HLS** (Android and iOS): the segments stay HLS,
+   re-encrypted at rest with a per-asset key that is wrapped by the Android
+   Keystore or, on iOS, by a master key in the Keychain, with an optional
    expiry. Played back through a loopback HTTP server, so any HLS player (for
    example `video_player`) can use it.
 
-- **Background and resumable.** Runs under WorkManager, continues per segment,
-  and survives the app being closed or the process being killed.
+| | Android | iOS |
+|---|---|---|
+| Encrypted local HLS (`saveEncrypted`, `playbackUrl`, `assets`, `removeAsset`) | yes | yes |
+| MP4 export (`exportMp4`) | yes | **no**, throws `UnsupportedError` |
+| Background work | WorkManager | background `URLSession` |
+| Content key wrapped by | Android Keystore | Keychain master key |
+| Minimum OS | Android 10 (API 29) | iOS 15 |
+
+- **Background and resumable.** Runs under WorkManager (Android) or a
+  background `URLSession` (iOS), continues per segment, and survives the app
+  being closed or the process being killed.
 - **No FFmpeg.** Segments are fetched and decrypted in Kotlin; the final remux
   uses Android's own `MediaExtractor` and `MediaMuxer`. Nothing is re-encoded.
 - **Both forms share one engine.** Playlist parsing, per-segment resume and
@@ -19,7 +29,9 @@ in one of two forms, without FFmpeg:
   segments each have a defined behaviour (below), and a fault-injection test
   suite checks it.
 
-> **Status: v0.1, Android only, not published.** The engine, the encryption and
+> **Status: v0.1, not published.** Android is the reference platform; iOS has
+> the encrypted local HLS form only and has **not been run on a physical
+> device or in the background yet** (see [iOS](#ios)). The engine, the encryption and
 > the loopback server are covered by JVM tests. The `MediaMuxer` step, the
 > Keystore wrapping, real process kills and playback in a real player are
 > checked by hand on a device ([`tool/device_checks.md`](tool/device_checks.md)).
@@ -27,7 +39,8 @@ in one of two forms, without FFmpeg:
 > (API 29) emulator and one physical device (Xiaomi POCO F4, Android 14); the
 > results, with what is still open, are at the end of that file. Numbers from
 > one benchmark device are in [`tool/bench/`](tool/bench/README.md); they say
-> nothing about other devices or networks.
+> nothing about other devices or networks. The iOS engine is covered by XCTest
+> on a simulator (see [Development](#development)).
 
 ## Usage
 
@@ -54,6 +67,7 @@ await hls.exportMp4(
 await hls.pause('episode-1');
 await hls.resume('episode-1');
 await hls.remove('episode-1'); // deletes segments and records, not a finished MP4
+// exportMp4 is Android only: on iOS it throws UnsupportedError, use saveEncrypted.
 
 final all = await hls.jobs(); // e.g. after the app restarted
 ```
@@ -83,8 +97,9 @@ await hls.removeAsset('episode-1');
 How it is stored: a random 16-byte content key per asset; every segment is
 AES-128-CBC encrypted (the HLS default IV, the media sequence number) into its
 own file `seg-<n>.ts.enc`; the key is kept only as AES-256-GCM ciphertext under
-a non-exportable Android Keystore key (`offline_hls_master`). The player gets a
-generated playlist with `#EXT-X-KEY` pointing at the server's `key` URL.
+a non-exportable Android Keystore key (`offline_hls_master`), or on iOS under a
+256-bit master key kept in the Keychain. The player gets a generated playlist
+with `#EXT-X-KEY` pointing at the server's `key` URL.
 
 The playback server listens on `127.0.0.1` only, answers GET only, and every
 URL carries a random per-session token (wrong token: 404). An expired asset
@@ -92,8 +107,8 @@ answers 410 and its files are deleted; a small marker stays, so it keeps
 answering 410 and `playbackUrl()` keeps throwing `assetExpired` until you call
 `removeAsset` (or save the same id again).
 
-**Your app must allow cleartext HTTP to `127.0.0.1`**, because Android blocks
-it by default. Add a network security config such as the one in
+**Your app must allow cleartext HTTP to `127.0.0.1`**, because Android and iOS
+block it by default. On iOS see [iOS](#ios). On Android add a network security config such as the one in
 [`example/android/app/src/main/res/xml/network_security_config.xml`](example/android/app/src/main/res/xml/network_security_config.xml)
 and reference it from your manifest with `android:networkSecurityConfig`.
 
@@ -123,10 +138,68 @@ until the job runs again.
 
 `outputPath` is an absolute path in storage your app owns, such as the app
 documents directory. The package does not write to MediaStore or the gallery.
-On other platforms every method throws `UnsupportedError`.
+Android only; on iOS `exportMp4` throws `UnsupportedError`. On other platforms
+every method throws `UnsupportedError`.
 
 The example app in [`example/`](example) exports Apple's public `bipbop` test
 stream and shows progress.
+
+### iOS
+
+Encrypted local HLS only in this version; `exportMp4` is not implemented.
+iOS 15 or later (the podspec and the Swift package both say 15.0). Setup:
+
+1. **Allow loopback HTTP.** `AVPlayer` (and so `video_player`) cannot load
+   `http://127.0.0.1` under App Transport Security unless you add this to
+   `ios/Runner/Info.plist`:
+
+   ```xml
+   <key>NSAppTransportSecurity</key>
+   <dict>
+     <key>NSAllowsLocalNetworking</key>
+     <true/>
+   </dict>
+   ```
+
+   The plugin does not set it for you. Source streams must be HTTPS (plain HTTP
+   to `localhost` is accepted only in debug builds).
+2. **Nothing else is required** for the downloads to continue while the app is
+   in the background. The plugin implements
+   `application(_:handleEventsForBackgroundURLSession:completionHandler:)` through
+   Flutter's plugin lifecycle (nothing to add to your `AppDelegate`).
+
+How it differs from Android:
+
+- **Background work is a background `URLSession`** (identifier
+  `offline_hls.<bundle id>`). The system keeps downloading while the app is
+  suspended or killed (but not after the user force-quits it from the app
+  switcher) and relaunches the app to deliver finished segments. One download
+  task is created per segment, finished segments are re-encrypted and recorded
+  one by one, and a relaunched app reattaches to the running tasks. There is no
+  foreground service and no notification.
+- **Key wrapping** uses AES-256-GCM under a master key in the Keychain
+  (`offline_hls` / `offline_hls_master`, accessible after first unlock, this
+  device only, not synced). Unlike app files, a Keychain item survives an app
+  reinstall, but the downloaded files do not, so nothing is left to open.
+- **Storage** is in Application Support (`offline_hls_jobs`,
+  `offline_hls_assets`), excluded from backups, with file protection
+  `completeUntilFirstUserAuthentication` so downloads run while the device is
+  locked.
+- While the app runs, a waiting job shows `waitingNetwork` or `queued`
+  following the network. A download that is already running when the network
+  drops keeps showing `downloading` while the system waits for the connection.
+- Retries: a segment is retried three times with backoff; after that the job
+  is retried a few times (10 s, 20 s, ...) while the app is running, then
+  fails with `network`. These timers do not run while the app is suspended.
+- **Not verified on a device.** The engine and the loopback server are tested
+  with XCTest on a simulator. The example app was also run on an iPhone 17
+  simulator (iOS 27.0): it downloaded Apple's `bipbop` gear1 stream, played it
+  back with `AVPlayer` through the loopback server (no `Range` support was
+  needed), and after `simctl terminate` in the middle of a download the
+  relaunched app finished the job, also when the app was reinstalled in
+  between so that its data container moved (as an app update does). Not tried: the system relaunching the app
+  to deliver background downloads, behaviour with the device locked, a
+  force-quit from the app switcher, and anything on a physical device.
 
 ### Requirements
 
@@ -155,6 +228,7 @@ stream and shows progress.
 | SAMPLE-AES, or a `KEYFORMAT` other than `identity` | Fails with `unsupported_protocol`. |
 | Live stream (no `#EXT-X-ENDLIST`), non-HTTPS URL | Fails with `unsupported_protocol`. (Plain HTTP to `localhost` is allowed only when the host app is debuggable.) |
 | Out of storage | Fails with `no_space`. |
+| `exportMp4` on iOS | Throws `UnsupportedError` before reaching native code. |
 | Remux fails | Fails with `mux_failed`; the downloaded stream is kept. |
 
 Error codes are available as `HlsErrorCode` constants: `url_expired`,
@@ -165,7 +239,9 @@ Error codes are available as `HlsErrorCode` constants: `url_expired`,
 
 - **No DRM.** Widevine and FairPlay content cannot be remuxed by an app. Use
   your player's own offline support (for example Media3 `DownloadService`).
-- **Android only.** There is no iOS implementation.
+- **iOS has the encrypted local HLS form only.** No MP4 export on iOS yet:
+  `AVFoundation` cannot read MPEG-TS segments, so it needs a TS demuxer of its
+  own.
 - Encrypted local HLS is **not DRM** (see above) and supports MPEG-TS only.
 - **No transcoding.** The MP4 contains the source codecs; if Android's
   `MediaMuxer` cannot hold them, the job fails with `mux_failed`.
@@ -198,6 +274,10 @@ The pieces, in `android/src/main/kotlin/com/arkarizdev/offline_hls/`:
   JVM), and the WorkManager worker around it.
 - `OfflineHlsPlugin`: the Pigeon host API; the contract is in
   [`pigeons/offline_hls_api.dart`](pigeons/offline_hls_api.dart).
+- iOS, in `ios/offline_hls/Sources/offline_hls/`: `OfflineHlsPlugin.swift` and
+  `Engine/` (`DownloadEngine` over a background `URLSession`, `HlsPlaylist`,
+  `EncryptedHlsOutput`, `AssetStore`, `JobStore`, `KeychainKeyWrapper`,
+  `LoopbackServer` on `NWListener`, `NetworkMonitor`).
 
 ## Development
 
@@ -207,6 +287,10 @@ flutter analyze
 flutter test
 cd example && flutter pub get && flutter build apk --config-only --debug
 cd android && ./gradlew :offline_hls:testDebugUnitTest
+# iOS: build, then the XCTest suite on a simulator
+cd example && flutter build ios --simulator --debug
+cd ios && xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
+  -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
 Regenerate the Pigeon code with
@@ -215,6 +299,11 @@ Regenerate the Pigeon code with
 The encrypted form is tested in `EncryptedHlsTest.kt` (round trip, playlist,
 nothing readable at rest, end to end through the loopback server, server
 security, kill and resume, fMP4 refusal).
+
+The iOS tests are in `example/ios/RunnerTests/` (playlist parsing, re-encryption
+round trip, asset store and tombstone, loopback server routes, and end-to-end
+downloads against an in-process HTTP server with a default `URLSession`,
+including resume after an interruption).
 
 The fault-injection tests are in
 `android/src/test/kotlin/com/arkarizdev/offline_hls/engine/ChaosTest.kt`. They

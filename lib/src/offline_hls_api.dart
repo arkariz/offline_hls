@@ -7,30 +7,42 @@ import 'hls_job_status.dart';
 import 'messages.g.dart' as pigeon;
 import 'offline_asset.dart';
 
-/// Downloads HLS streams in the background and exports them to MP4.
+/// Downloads HLS streams in the background and exports them to MP4 or keeps
+/// them as encrypted local HLS.
 ///
-/// Android only: on other platforms every method throws [UnsupportedError].
+/// Android supports everything. iOS supports the encrypted local HLS form
+/// ([saveEncrypted], [playbackUrl] and friends) only: [exportMp4] throws
+/// [UnsupportedError] there. On other platforms every method throws
+/// [UnsupportedError].
 ///
 /// A job is identified by an id you choose. Jobs survive the app being closed
 /// and the process being killed; read their state with [jobs] after a restart.
 class OfflineHls {
-  OfflineHls._(this._api, this._supported);
+  OfflineHls._(this._api, this._supported, this._mp4Supported);
 
-  /// Creates an instance on top of a fake host API, for tests.
+  /// Creates an instance on top of a fake host API, for tests. [mp4Supported]
+  /// is false to behave like iOS, where [exportMp4] is not available.
   @visibleForTesting
-  OfflineHls.withHostApi(pigeon.OfflineHlsHostApi api, {bool supported = true})
-      : this._(api, supported);
+  OfflineHls.withHostApi(
+    pigeon.OfflineHlsHostApi api, {
+    bool supported = true,
+    bool mp4Supported = true,
+  }) : this._(api, supported, mp4Supported);
 
   /// The shared instance.
-  static final OfflineHls instance =
-      OfflineHls._(pigeon.OfflineHlsHostApi(), Platform.isAndroid);
+  static final OfflineHls instance = OfflineHls._(
+    pigeon.OfflineHlsHostApi(),
+    Platform.isAndroid || Platform.isIOS,
+    Platform.isAndroid,
+  );
 
   final pigeon.OfflineHlsHostApi _api;
   final bool _supported;
+  final bool _mp4Supported;
 
   void _checkSupported() {
     if (!_supported) {
-      throw UnsupportedError('offline_hls only supports Android.');
+      throw UnsupportedError('offline_hls only supports Android and iOS.');
     }
   }
 
@@ -49,6 +61,9 @@ class OfflineHls {
   ///
   /// Progress arrives on [statusStream]. The returned future completes once
   /// the job is queued, not when it finishes.
+  ///
+  /// Android only: throws [UnsupportedError] on iOS, where only
+  /// [saveEncrypted] is available.
   Future<void> exportMp4({
     required String id,
     required Uri url,
@@ -56,6 +71,9 @@ class OfflineHls {
     required String outputPath,
   }) {
     _checkSupported();
+    if (!_mp4Supported) {
+      throw UnsupportedError('exportMp4 is not supported on iOS yet.');
+    }
     if (id.isEmpty) throw ArgumentError.value(id, 'id', 'must not be empty');
     if (!outputPath.startsWith('/')) {
       throw ArgumentError.value(
@@ -67,8 +85,8 @@ class OfflineHls {
   /// Downloads the stream and keeps it as HLS **encrypted at rest** instead of
   /// an MP4 (MPEG-TS streams only; fMP4 fails with `unsupported_protocol`).
   ///
-  /// Each asset gets its own random content key, stored only wrapped by an
-  /// Android Keystore key. Play it with [playbackUrl]. [expiresIn] counts from
+  /// Each asset gets its own random content key, stored only wrapped by a key
+  /// the OS keeps (Android Keystore, or a master key in the iOS Keychain). Play it with [playbackUrl]. [expiresIn] counts from
   /// completion; null means the asset does not expire.
   ///
   /// Same lifecycle as [exportMp4]: progress on [statusStream], and [pause],
@@ -92,8 +110,9 @@ class OfflineHls {
   /// asset's playlist, for any HLS player such as `video_player`.
   ///
   /// The URL contains a random token that is valid until [stopPlayback] or
-  /// until the app process ends. Android blocks cleartext HTTP by default: your
-  /// app must allow it for `127.0.0.1` (see the README).
+  /// until the app process ends. Android blocks cleartext HTTP by default, and
+  /// so does iOS App Transport Security: your app must allow it for `127.0.0.1`
+  /// (see the README).
   ///
   /// Throws [OfflineHlsException] if the asset does not exist, is not finished,
   /// or has expired (an expired asset is deleted).

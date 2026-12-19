@@ -90,12 +90,18 @@ class _ExportPageState extends State<ExportPage> {
   }
 
   Future<void> _start() async {
+    final messenger = ScaffoldMessenger.of(context);
     final dir = await getApplicationDocumentsDirectory();
-    await _hls.exportMp4(
-      id: _jobId,
-      url: _streamUrl,
-      outputPath: '${dir.path}/bipbop.mp4',
-    );
+    try {
+      await _hls.exportMp4(
+        id: _jobId,
+        url: _streamUrl,
+        outputPath: '${dir.path}/bipbop.mp4',
+      );
+    } on UnsupportedError catch (e) {
+      // iOS has no MP4 export yet.
+      messenger.showSnackBar(SnackBar(content: Text(e.message ?? '$e')));
+    }
   }
 
   @override

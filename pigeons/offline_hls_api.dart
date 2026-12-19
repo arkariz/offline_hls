@@ -1,4 +1,4 @@
-// Contract between Dart and the Android download engine.
+// Contract between Dart and the native download engines (Android, iOS).
 // Regenerate with: dart run pigeon --input pigeons/offline_hls_api.dart
 import 'package:pigeon/pigeon.dart';
 
@@ -9,6 +9,8 @@ import 'package:pigeon/pigeon.dart';
     kotlinOut:
         'android/src/main/kotlin/com/arkarizdev/offline_hls/Messages.g.kt',
     kotlinOptions: KotlinOptions(package: 'com.arkarizdev.offline_hls'),
+    swiftOut: 'ios/offline_hls/Sources/offline_hls/Messages.g.swift',
+    swiftOptions: SwiftOptions(),
   ),
 )
 /// Phase of a download job.
