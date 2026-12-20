@@ -2,9 +2,9 @@ package com.arkarizdev.offline_hls.engine
 
 import com.arkarizdev.offline_hls.HlsJobPhase
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Socket
-import java.net.SocketException
 import java.net.URL
 import java.util.Random
 import javax.crypto.Cipher
@@ -20,7 +20,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 
@@ -228,12 +227,16 @@ class EncryptedHlsTest {
         c.disconnect()
 
         srv.stop()
-        try {
-            Socket("127.0.0.1", port).close()
-            fail("connection should be refused after stop")
-        } catch (e: SocketException) {
-            // Refused (ConnectException), or reset while the listening socket closes (seen on Linux CI).
+        assertFalse(srv.isRunning)
+        // Not a bare connect: on Linux CI the freed ephemeral port can be taken by
+        // another socket (or self-connect), so a connection alone proves nothing.
+        // What matters is that the stopped server no longer serves the asset.
+        val served = try {
+            get(url).first == 200
+        } catch (e: IOException) {
+            false
         }
+        assertFalse("a stopped server must not serve the asset", served)
     }
 
     @Test(timeout = 60_000)
