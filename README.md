@@ -1,157 +1,114 @@
 # offline_hls
 
-Download an HLS (`.m3u8`) video stream in the background and keep it in one of
-two forms, without FFmpeg:
+[![CI](https://github.com/arkariz/offline_hls/actions/workflows/ci.yml/badge.svg)](https://github.com/arkariz/offline_hls/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/arkariz/offline_hls/blob/main/LICENSE)
 
-1. **MP4 export** (Android only): one portable `.mp4` file.
-2. **Encrypted local HLS** (Android and iOS): the segments stay HLS,
-   re-encrypted at rest with a per-asset key that is wrapped by the Android
-   Keystore or, on iOS, by a master key in the Keychain, with an optional
-   expiry. Played back through a loopback HTTP server, so any HLS player (for
-   example `video_player`) can use it.
+Download HLS (`.m3u8`) videos in the background so your users can watch them
+without a connection. No FFmpeg, no re-encoding.
+
+Pick one of two forms per download:
+
+- **Encrypted local HLS** (Android and iOS): the video stays inside your app,
+  encrypted on disk, optionally with an expiry date. You play it with
+  `video_player` or any other HLS player.
+- **MP4 export** (Android): one ordinary `.mp4` file the user can keep, share
+  or edit.
+
+Downloads continue when the app is closed, resume after the app is killed or
+the connection drops, and never fetch a finished segment twice.
+
+## Contents
+
+- [Which form do I need?](#which-form-do-i-need)
+- [Platform support](#platform-support)
+- [Installation](#installation)
+- [Platform setup](#platform-setup)
+- [Quick start](#quick-start)
+- [Tracking progress](#tracking-progress)
+- [Handling errors](#handling-errors)
+- [API overview](#api-overview)
+- [What the encryption protects](#what-the-encryption-protects)
+- [What happens when things go wrong](#what-happens-when-things-go-wrong)
+- [Limitations](#limitations)
+- [Project status](#project-status)
+- [Development](#development)
+
+## Which form do I need?
+
+| Your app | Use |
+|---|---|
+| Paid or private content that may be watched offline only inside the app, for example course videos or premium episodes | `saveEncrypted` + `playbackUrl` |
+| The video belongs to the user and they may keep it, for example a recording of their own livestream | `exportMp4` |
+| Studio content protected by Widevine or FairPlay DRM | Not this package. Use your player's own offline support (for example Media3 `DownloadService`). |
+
+## Platform support
 
 | | Android | iOS |
 |---|---|---|
-| Encrypted local HLS (`saveEncrypted`, `playbackUrl`, `assets`, `removeAsset`) | yes | yes |
-| MP4 export (`exportMp4`) | yes | **no**, throws `UnsupportedError` |
-| Background work | WorkManager | background `URLSession` |
-| Content key wrapped by | Android Keystore | Keychain master key |
-| Minimum OS | Android 10 (API 29) | iOS 15 |
+| Encrypted local HLS | ✅ | ✅ |
+| MP4 export | ✅ | ❌ throws `UnsupportedError` |
+| Runs in the background | WorkManager, with a progress notification | Background `URLSession` |
+| Key storage | Android Keystore | Keychain |
+| Minimum version | Android 10 (API 29) | iOS 15 |
 
-- **Background and resumable.** Runs under WorkManager (Android) or a
-  background `URLSession` (iOS), continues per segment, and survives the app
-  being closed or the process being killed.
-- **No FFmpeg.** Segments are fetched and decrypted in Kotlin; the final remux
-  uses Android's own `MediaExtractor` and `MediaMuxer`. Nothing is re-encoded.
-- **Both forms share one engine.** Playlist parsing, per-segment resume and
-  the failure model below are the same for both.
-- **Honest about failure.** Expired URLs, dropped connections and truncated
-  segments each have a defined behaviour (below), and a fault-injection test
-  suite checks it.
+Other platforms throw `UnsupportedError`.
 
-> **Status: v0.1, not published.** Android is the reference platform; iOS has
-> the encrypted local HLS form only and has **not been run on a physical
-> device or in the background yet** (see [iOS](#ios)). The engine, the encryption and
-> the loopback server are covered by JVM tests. The `MediaMuxer` step, the
-> Keystore wrapping, real process kills and playback in a real player are
-> checked by hand on a device ([`tool/device_checks.md`](tool/device_checks.md)).
-> So far they have been run on an Android 17 (API 37) emulator, an Android 10
-> (API 29) emulator and one physical device (Xiaomi POCO F4, Android 14); the
-> results, with what is still open, are at the end of that file. Numbers from
-> one benchmark device are in [`tool/bench/`](tool/bench/README.md); they say
-> nothing about other devices or networks. The iOS engine is covered by XCTest
-> on a simulator (see [Development](#development)).
+## Installation
 
-## Usage
-
-```dart
-import 'package:offline_hls/offline_hls.dart';
-
-final hls = OfflineHls.instance;
-
-hls.statusStream.listen((s) {
-  print('${s.id}: ${s.phase.name} ${s.receivedBytes} bytes');
-  if (s.phase == HlsJobPhase.failed && s.errorCode == HlsErrorCode.urlExpired) {
-    // Ask your backend for a freshly signed URL, then:
-    // hls.resume(s.id, newUrl: freshUrl);
-  }
-});
-
-await hls.exportMp4(
-  id: 'episode-1',
-  url: Uri.parse('https://example.com/video/master.m3u8'),
-  headers: {'Authorization': 'Bearer …'}, // optional
-  outputPath: '${appDocumentsDir.path}/episode-1.mp4',
-);
-
-await hls.pause('episode-1');
-await hls.resume('episode-1');
-await hls.remove('episode-1'); // deletes segments and records, not a finished MP4
-// exportMp4 is Android only: on iOS it throws UnsupportedError, use saveEncrypted.
-
-final all = await hls.jobs(); // e.g. after the app restarted
+```bash
+flutter pub add offline_hls
 ```
 
-### Encrypted local HLS
+Until the first release is on pub.dev, depend on the repository instead:
 
-```dart
-await hls.saveEncrypted(
-  id: 'episode-1',
-  url: Uri.parse('https://example.com/video/master.m3u8'),
-  expiresIn: const Duration(days: 7), // optional, counted from completion
-);
-// Same status stream, pause, resume and remove as exportMp4. Wait for done.
-
-try {
-  final url = await hls.playbackUrl('episode-1'); // http://127.0.0.1:<port>/<token>/…/index.m3u8
-  controller = VideoPlayerController.networkUrl(url); // or any HLS player
-} on OfflineHlsException catch (e) {
-  // e.code: assetNotFound, assetIncomplete or assetExpired (the asset is deleted)
-}
-
-await hls.stopPlayback();             // closes the server and forgets the token
-final saved = await hls.assets();     // id, createdAt, expiresAt, sizeBytes, isExpired
-await hls.removeAsset('episode-1');
+```yaml
+dependencies:
+  offline_hls:
+    git:
+      url: https://github.com/arkariz/offline_hls.git
 ```
 
-How it is stored: a random 16-byte content key per asset; every segment is
-AES-128-CBC encrypted (the HLS default IV, the media sequence number) into its
-own file `seg-<n>.ts.enc`; the key is kept only as AES-256-GCM ciphertext under
-a non-exportable Android Keystore key (`offline_hls_master`), or on iOS under a
-256-bit master key kept in the Keychain. The player gets a generated playlist
-with `#EXT-X-KEY` pointing at the server's `key` URL.
+## Platform setup
 
-The playback server listens on `127.0.0.1` only, answers GET only, and every
-URL carries a random per-session token (wrong token: 404). An expired asset
-answers 410 and its files are deleted; a small marker stays, so it keeps
-answering 410 and `playbackUrl()` keeps throwing `assetExpired` until you call
-`removeAsset` (or save the same id again).
+The encrypted form plays from a small HTTP server on `127.0.0.1` inside your
+app. Android and iOS block plain HTTP by default, so allow it for that address
+only. The MP4 export needs none of this.
 
-**Your app must allow cleartext HTTP to `127.0.0.1`**, because Android and iOS
-block it by default. On iOS see [iOS](#ios). On Android add a network security config such as the one in
-[`example/android/app/src/main/res/xml/network_security_config.xml`](example/android/app/src/main/res/xml/network_security_config.xml)
-and reference it from your manifest with `android:networkSecurityConfig`.
+### Android
 
-**HTTP proxies.** If the device has a global or Wi-Fi HTTP proxy, players that
-follow the system proxy (ExoPlayer, and so `video_player`) would send the
-`127.0.0.1` requests to it. `playbackUrl()` therefore installs, once per
-process, a `ProxySelector` that connects to loopback addresses directly and
-leaves every other host to the selector that was there before. A player that
-does not use `ProxySelector` (for example a Cronet-based data source) is not
-covered.
+1. Set `minSdk` to 29 or higher in `android/app/build.gradle(.kts)`.
+2. Create `android/app/src/main/res/xml/network_security_config.xml`:
 
-#### What this protects, honestly
+   ```xml
+   <?xml version="1.0" encoding="utf-8"?>
+   <network-security-config>
+       <domain-config cleartextTrafficPermitted="true">
+           <domain includeSubdomains="false">127.0.0.1</domain>
+       </domain-config>
+   </network-security-config>
+   ```
 
-It stops the files from being copied off the device and played elsewhere, and
-enforces expiry inside the app. It does **not** stop a determined user on a
-rooted device, or another process that learns the session token while playback
-is running. It is not DRM. Expiry is checked against the device clock, so a user who sets the clock back can extend it; enforce a hard limit on your server if that matters.
+3. Reference it in `android/app/src/main/AndroidManifest.xml`:
 
-Limits: **MPEG-TS segments only** in this form (a playlist with `#EXT-X-MAP`,
-i.e. fMP4/CMAF, fails with `unsupported_protocol`; MP4 export is unaffected),
-and only the one rendition the URL resolves to. While a download is running,
-the segment being fetched exists as a plaintext temporary file in the app's
-private storage until it is committed; after a process kill that file stays
-until the job runs again.
+   ```xml
+   <application
+       android:networkSecurityConfig="@xml/network_security_config"
+       ...>
+   ```
 
-### MP4 export details
+That is all. The plugin adds its own permissions (`INTERNET`,
+`ACCESS_NETWORK_STATE`, foreground service and `POST_NOTIFICATIONS`) and ships
+its own R8/ProGuard rules.
 
-`outputPath` is an absolute path in storage your app owns, such as the app
-documents directory. The package does not write to MediaStore or the gallery.
-Android only; on iOS `exportMp4` throws `UnsupportedError`. On other platforms
-every method throws `UnsupportedError`.
-
-The example app in [`example/`](example) exports Apple's public `bipbop` test
-stream and shows progress.
+On Android 13 and later, the progress notification is only visible after your
+app has asked for and been granted the notification permission (for example
+with `permission_handler`). Downloads run without it. To change the
+notification texts, override the `offline_hls_*` string resources.
 
 ### iOS
 
-Encrypted local HLS only in this version; `exportMp4` is not implemented.
-iOS 15 or later (the podspec and the Swift package both say 15.0). Setup:
-
-1. **Allow loopback HTTP.** `AVPlayer` (and so `video_player`) cannot load
-   `http://127.0.0.1` under App Transport Security unless you add this to
-   `ios/Runner/Info.plist`:
+1. Set the iOS deployment target to 15.0 or higher.
+2. Add this to `ios/Runner/Info.plist`:
 
    ```xml
    <key>NSAppTransportSecurity</key>
@@ -161,125 +118,207 @@ iOS 15 or later (the podspec and the Swift package both say 15.0). Setup:
    </dict>
    ```
 
-   The plugin does not set it for you. Source streams must be HTTPS (plain HTTP
-   to `localhost` is accepted only in debug builds).
-2. **Nothing else is required** for the downloads to continue while the app is
-   in the background. The plugin implements
-   `application(_:handleEventsForBackgroundURLSession:completionHandler:)` through
-   Flutter's plugin lifecycle (nothing to add to your `AppDelegate`).
+Nothing else is needed. You don't have to change your `AppDelegate` for
+background downloads. Source streams must be HTTPS.
 
-How it differs from Android:
+## Quick start
 
-- **Background work is a background `URLSession`** (identifier
-  `offline_hls.<bundle id>`). The system keeps downloading while the app is
-  suspended or killed (but not after the user force-quits it from the app
-  switcher) and relaunches the app to deliver finished segments. One download
-  task is created per segment, finished segments are re-encrypted and recorded
-  one by one, and a relaunched app reattaches to the running tasks. There is no
-  foreground service and no notification.
-- **Key wrapping** uses AES-256-GCM under a master key in the Keychain
-  (`offline_hls` / `offline_hls_master`, accessible after first unlock, this
-  device only, not synced). Unlike app files, a Keychain item survives an app
-  reinstall, but the downloaded files do not, so nothing is left to open.
-- **Storage** is in Application Support (`offline_hls_jobs`,
-  `offline_hls_assets`), excluded from backups, with file protection
-  `completeUntilFirstUserAuthentication` so downloads run while the device is
-  locked.
-- While the app runs, a waiting job shows `waitingNetwork` or `queued`
-  following the network. A download that is already running when the network
-  drops shows `waitingNetwork` too; its transfers stay queued in the system and
-  continue, back in `downloading`, when the network returns. While the app is
-  suspended the phase is not updated.
-- Retries: a segment is retried three times with backoff; after that the job
-  is retried a few times (10 s, 20 s, ...) while the app is running, then
-  fails with `network`. These timers do not run while the app is suspended.
-- **Not verified on a device.** The engine and the loopback server are tested
-  with XCTest on a simulator. The example app was also run on an iPhone 17
-  simulator (iOS 27.0): it downloaded Apple's `bipbop` gear1 stream, played it
-  back with `AVPlayer` through the loopback server (no `Range` support was
-  needed), and after `simctl terminate` in the middle of a download the
-  relaunched app finished the job, also when the app was reinstalled in
-  between so that its data container moved (as an app update does). Not tried: the system relaunching the app
-  to deliver background downloads, behaviour with the device locked, a
-  force-quit from the app switcher, and anything on a physical device.
+### Save encrypted and play offline
 
-### Requirements
+```dart
+import 'package:offline_hls/offline_hls.dart';
+import 'package:video_player/video_player.dart';
 
-- Android `minSdk` 29.
-- The plugin's manifest adds `INTERNET`, `ACCESS_NETWORK_STATE`,
-  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` and `POST_NOTIFICATIONS`,
-  and declares WorkManager's foreground service as `dataSync`. Long downloads
-  run as a foreground service with a progress notification. On Android 13+ the
-  notification is only visible if your app has been granted the notification
-  permission; the download runs without it. The notification texts are string
-  resources (`offline_hls_*`) you can override.
-- Release builds with R8: the plugin ships consumer ProGuard rules (see
-  `android/consumer-rules.pro`), so no rules are needed in your app.
+final hls = OfflineHls.instance;
 
-## Failure model
+// 1. Start the download. It continues in the background.
+await hls.saveEncrypted(
+  id: 'lesson-42', // your own stable id
+  url: Uri.parse('https://cdn.example.com/lesson-42/master.m3u8'),
+  headers: {'Authorization': 'Bearer $token'}, // optional
+  expiresIn: const Duration(days: 7), // optional, counted from completion
+);
 
-| Failure | Behaviour |
+// 2. Later, even without a connection, once the job is done:
+try {
+  final url = await hls.playbackUrl('lesson-42');
+  final controller = VideoPlayerController.networkUrl(url);
+  await controller.initialize();
+  await controller.play();
+} on OfflineHlsException catch (e) {
+  final message = switch (e.code) {
+    OfflineHlsErrorCode.assetExpired => 'This video has expired. Download it again.',
+    OfflineHlsErrorCode.assetIncomplete => 'Still downloading.',
+    OfflineHlsErrorCode.assetNotFound => 'Not downloaded.',
+  };
+  showMessage(message); // your own UI
+}
+
+// 3. When the player is closed:
+await hls.stopPlayback();
+```
+
+### Export an MP4 (Android)
+
+```dart
+import 'package:path_provider/path_provider.dart';
+
+final dir = await getApplicationDocumentsDirectory();
+await hls.exportMp4(
+  id: 'stream-2026-12-19',
+  url: Uri.parse('https://cdn.example.com/recording/master.m3u8'),
+  outputPath: '${dir.path}/stream-2026-12-19.mp4',
+);
+// When the job is done, HlsJobStatus.outputPath is the finished file.
+```
+
+`outputPath` must be in storage your app owns. The package does not write to
+the gallery or MediaStore; use a share sheet or another plugin for that.
+
+The [example app](https://github.com/arkariz/offline_hls/tree/main/example)
+does both with Apple's public test stream.
+
+## Tracking progress
+
+Every job reports on one stream. Statuses are kept on disk, so after a restart
+`jobs()` tells you where each download is.
+
+```dart
+hls.statusStream.listen((s) {
+  final percent = s.progress == null ? '…' : '${(s.progress! * 100).round()}%';
+  print('${s.id}: ${s.phase.name} $percent');
+});
+
+final all = await hls.jobs(); // for example when your downloads screen opens
+```
+
+| Phase | Meaning |
 |---|---|
-| Connection drops mid-segment | That segment is retried (three times, with backoff); completed segments are never fetched again. After the retries are spent the job is rescheduled by WorkManager a few times, then fails with `network`. |
-| Process killed | WorkManager reschedules the job; progress is restored from disk and the download continues at the next segment. A half-written segment is discarded. |
-| URL expired (HTTP 401, 403, 404, 410) | The job fails with `url_expired` and keeps its segments. Call `resume(id, newUrl: …)`. The first segment of the new URL is fetched once and compared with the stored one; if it differs, the download starts over instead of mixing two renditions. |
-| Truncated or wrong-length segment | Rejected and fetched again, never appended. |
-| HTML (or other non-media) answer where a segment should be | Fails with `unexpected_content`. |
-| Source is AES-128 | Decrypted while downloading; each key is fetched once. |
-| fMP4 (`#EXT-X-MAP`) in the encrypted form | Fails with `unsupported_protocol`. |
-| SAMPLE-AES, or a `KEYFORMAT` other than `identity` | Fails with `unsupported_protocol`. |
-| Live stream (no `#EXT-X-ENDLIST`), non-HTTPS URL | Fails with `unsupported_protocol`. (Plain HTTP to `localhost` is allowed only when the host app is debuggable.) |
-| Out of storage | Fails with `no_space`. |
-| `exportMp4` on iOS | Throws `UnsupportedError` before reaching native code. |
-| Remux fails | Fails with `mux_failed`; the downloaded stream is kept. |
+| `queued` | Waiting to start. |
+| `waitingNetwork` | No connection. Continues by itself when the network returns. |
+| `downloading` | Fetching segments. `progress` is 0 to 1, or `null` while the size is unknown (`totalIsEstimate` tells you when it is a guess). |
+| `muxing` | MP4 only: writing the file. |
+| `done` | Finished. |
+| `paused` | Paused with `pause()`. |
+| `failed` | Stopped. See `errorCode`. |
 
-Error codes are available as `HlsErrorCode` constants: `url_expired`,
-`network`, `no_space`, `unsupported_protocol`, `unexpected_content`,
-`mux_failed`, `internal`.
+```dart
+await hls.pause('lesson-42');
+await hls.resume('lesson-42');
+await hls.remove('lesson-42'); // stops the job and deletes its partial data
+```
 
-## Non-goals and limits
+## Handling errors
 
-- **No DRM.** Widevine and FairPlay content cannot be remuxed by an app. Use
-  your player's own offline support (for example Media3 `DownloadService`).
-- **iOS has the encrypted local HLS form only.** No MP4 export on iOS yet:
-  `AVFoundation` cannot read MPEG-TS segments, so it needs a TS demuxer of its
-  own.
-- Encrypted local HLS is **not DRM** (see above) and supports MPEG-TS only.
-- **No transcoding.** The MP4 contains the source codecs; if Android's
-  `MediaMuxer` cannot hold them, the job fails with `mux_failed`.
-- A master playlist is reduced to its **highest-bandwidth variant**. Separate
-  audio, subtitle or alternate-language renditions (`#EXT-X-MEDIA`) are not
-  downloaded. Streams with audio in separate renditions produce a video-only
-  MP4.
-- The MP4 step needs a video track; audio-only streams fail with `mux_failed`.
-- No live streams, DASH, prefetching, subtitles or storage quotas.
+A failed job has an `errorCode`; compare it with the `HlsErrorCode` constants.
 
-## How it works
+| `errorCode` | What to do |
+|---|---|
+| `url_expired` | The server answered 401, 403, 404 or 410, usually because a signed CDN URL expired. Get a fresh URL from your backend and call `resume(id, newUrl: freshUrl)`. Finished segments are kept. |
+| `network` | Retried several times without success. Offer a retry button that calls `resume(id)`. |
+| `no_space` | The device is out of storage. |
+| `unsupported_protocol` | The stream is something this package cannot handle: a live stream, DRM, plain HTTP, or fMP4 segments in the encrypted form. See [Limitations](#limitations). |
+| `unexpected_content` | The server returned something that is not video, such as an HTML error page. |
+| `mux_failed` | MP4 only: the codecs cannot be stored in MP4 on this device. The downloaded data is kept. |
+| `internal` | A bug. Please [open an issue](https://github.com/arkariz/offline_hls/issues). |
 
-See [`docs/DESIGN.md`](docs/DESIGN.md) for the design and the full test plan.
-The pieces, in `android/src/main/kotlin/com/arkarizdev/offline_hls/`:
+```dart
+hls.statusStream.listen((s) async {
+  if (s.phase == HlsJobPhase.failed && s.errorCode == HlsErrorCode.urlExpired) {
+    final freshUrl = await myBackend.signedUrlFor(s.id);
+    await hls.resume(s.id, newUrl: freshUrl);
+  }
+});
+```
 
-- `engine/HlsPlaylist`, `engine/HlsDownloader`: parse the playlist, fetch up to
-  four segments at once, decrypt, and hand them **in order** to a
-  `SegmentSink`. Progress is recorded after every segment.
-- `engine/SegmentSink`: the seam between download and result. `ConcatFileSink`
-  appends everything to one file for the MP4 export.
-- `engine/JobOutput`: what a job produces from the downloaded stream.
-  `Mp4Output` repairs MPEG-TS continuity counters, remuxes with `MediaMuxer`
-  into `<outputPath>.part`, and renames it into place.
-- `engine/EncryptedHlsOutput`, `engine/AssetStore`, `engine/KeyWrapper`,
-  `engine/LoopbackServer`: the encrypted form. `EncryptedHlsOutput` is a
-  `JobOutput` whose sink encrypts each committed segment into the asset
-  directory; `JobSpec.kind` selects the output.
-- `engine/JobStore`, `engine/JobRunner`, `engine/DownloadWorker`: persisted job
-  records with generation tokens, the Android-free job logic (tested on the
-  JVM), and the WorkManager worker around it.
-- `OfflineHlsPlugin`: the Pigeon host API; the contract is in
-  [`pigeons/offline_hls_api.dart`](pigeons/offline_hls_api.dart).
-- iOS, in `ios/offline_hls/Sources/offline_hls/`: `OfflineHlsPlugin.swift` and
-  `Engine/` (`DownloadEngine` over a background `URLSession`, `HlsPlaylist`,
-  `EncryptedHlsOutput`, `AssetStore`, `JobStore`, `KeychainKeyWrapper`,
-  `LoopbackServer` on `NWListener`, `NetworkMonitor`).
+When you resume with a new URL, the package checks that it still points to the
+same video. If it does not, the download starts over instead of mixing two
+videos.
+
+## API overview
+
+| Method | |
+|---|---|
+| `saveEncrypted({id, url, headers, expiresIn})` | Start an encrypted download. |
+| `exportMp4({id, url, headers, outputPath})` | Start an MP4 export (Android). |
+| `statusStream` | Status updates for all jobs. |
+| `jobs()` | The current status of every job. |
+| `pause(id)` / `resume(id, {newUrl})` / `remove(id)` | Control a job. |
+| `playbackUrl(id)` | A local URL for a finished encrypted asset. Throws `OfflineHlsException`. |
+| `stopPlayback()` | Stop the local server. |
+| `assets()` | Saved encrypted assets: `id`, `createdAt`, `expiresAt`, `sizeBytes`, `isExpired`. |
+| `removeAsset(id)` | Delete a saved asset. |
+
+Ids are yours to choose; use the id of the video in your backend. Starting a
+job again with the id of a failed or paused job restarts it and reuses the
+segments it already has; while that job is running, the call has no effect.
+
+`remove` deletes a job's partial data and its record but never a finished MP4.
+Delete saved encrypted assets with `removeAsset`.
+
+`headers` are sent with every request to the playlist's host. `Cookie` and
+`Authorization` are never sent to other hosts.
+
+## What the encryption protects
+
+Every encrypted asset has its own random key. Each segment is stored encrypted
+(AES-128), and the key itself is stored only in encrypted form under a key in
+the Android Keystore or the iOS Keychain. The local server listens on
+`127.0.0.1` only, and every URL contains a random token that changes each
+session.
+
+So copying the app's files off the phone gives nothing that plays, and an
+expired asset is refused and deleted inside your app.
+
+It is **not DRM**. A determined user with a rooted or jailbroken phone can get
+the video out, and changing the phone's clock can extend an expiry date. If a
+deadline really matters, check it on your server as well.
+
+## What happens when things go wrong
+
+| Situation | Behaviour |
+|---|---|
+| Connection drops | The segment is retried. Finished segments are never downloaded again. |
+| No network | The job waits in `waitingNetwork` and continues when the network returns. |
+| App closed or killed | The download continues in the background or the next time the system runs it, from the last finished segment. |
+| Signed URL expires | `failed` with `url_expired`; resume with a new URL. |
+| Truncated segment | Thrown away and downloaded again. |
+| HTTP proxy on the device | Handled on Android: local playback skips the proxy. |
+| Phone storage full | `failed` with `no_space`. |
+
+A fault-injection test suite checks this by dropping connections, truncating
+responses, expiring URLs and throttling bandwidth on purpose.
+
+## Limitations
+
+- **HLS on demand only.** No live streams and no DASH.
+- **Only the highest quality is downloaded.** For a master playlist, the
+  variant with the highest bandwidth is used.
+- **Separate audio or subtitle tracks are not downloaded.** If the stream puts
+  audio in its own rendition (`#EXT-X-MEDIA`), the result has no sound.
+- **The encrypted form needs MPEG-TS segments.** fMP4/CMAF streams fail with
+  `unsupported_protocol`; the MP4 export handles them.
+- **No DRM content**, and no SAMPLE-AES. Plain AES-128 streams are supported.
+- **No transcoding.** The MP4 keeps the original codecs.
+- **iOS has no MP4 export yet.**
+- On iOS the status is not updated while the app is suspended; it catches up
+  when the app is opened. A download is cancelled by iOS if the user
+  force-quits the app from the app switcher.
+
+## Project status
+
+Version 0.1. The API may still change.
+
+- Android has been checked by hand on an Android 17 emulator, an Android 10
+  emulator and a Xiaomi POCO F4 (Android 14). The results are in
+  [`tool/device_checks.md`](https://github.com/arkariz/offline_hls/blob/main/tool/device_checks.md).
+- iOS has been checked on the simulator only, not on an iPhone yet.
+- Measured on one phone over home Wi-Fi: a median of about 17 MB/s
+  ([details](https://github.com/arkariz/offline_hls/blob/main/tool/bench/README.md)).
+  Your network decides most of this.
+
+Bug reports and device results are welcome in the
+[issue tracker](https://github.com/arkariz/offline_hls/issues).
 
 ## Development
 
@@ -287,34 +326,22 @@ The pieces, in `android/src/main/kotlin/com/arkarizdev/offline_hls/`:
 flutter pub get
 flutter analyze
 flutter test
-cd example && flutter pub get && flutter build apk --config-only --debug
+
+# Android engine tests (JVM)
+cd example && flutter build apk --config-only --debug
 cd android && ./gradlew :offline_hls:testDebugUnitTest
-# iOS: build, then the XCTest suite on a simulator
+
+# iOS engine tests (XCTest, on a simulator)
 cd example && flutter build ios --simulator --debug
 cd ios && xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
   -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
-Regenerate the Pigeon code with
+The design, the storage format and the test plan are in
+[`docs/DESIGN.md`](https://github.com/arkariz/offline_hls/blob/main/docs/DESIGN.md).
+Regenerate the platform channel code with
 `dart run pigeon --input pigeons/offline_hls_api.dart`.
-
-The encrypted form is tested in `EncryptedHlsTest.kt` (round trip, playlist,
-nothing readable at rest, end to end through the loopback server, server
-security, kill and resume, fMP4 refusal).
-
-The iOS tests are in `example/ios/RunnerTests/` (playlist parsing, re-encryption
-round trip, asset store and tombstone, loopback server routes, and end-to-end
-downloads against an in-process HTTP server with a default `URLSession`,
-including resume after an interruption).
-
-The fault-injection tests are in
-`android/src/test/kotlin/com/arkarizdev/offline_hls/engine/ChaosTest.kt`. They
-run a local HTTP server that drops connections, truncates bodies, expires URLs
-and throttles bandwidth, and assert that the bytes handed to the remux step
-equal the reference stream and that no already committed segment is requested
-again. `MediaMuxer` does not run on the JVM, so the remux itself is not part of
-that suite.
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE).
+MIT. See [LICENSE](https://github.com/arkariz/offline_hls/blob/main/LICENSE).

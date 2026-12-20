@@ -1,6 +1,6 @@
-/// Background, resumable HLS downloads for Android, exported to a single MP4
-/// without FFmpeg. See the package README for the failure model and the
-/// non-goals.
+/// Background, resumable HLS downloads, kept as encrypted local HLS (Android
+/// and iOS) or exported to one MP4 without FFmpeg (Android). See the package
+/// README for setup, the failure model and the limitations.
 library;
 
 export 'src/hls_job_status.dart';

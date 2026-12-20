@@ -1,12 +1,17 @@
 # offline_hls example
 
-Exports Apple's public `bipbop` HLS test stream to an MP4 in the app's documents
-directory and shows the job's status. Pause, resume and remove are wired to the
-buttons.
+Downloads Apple's public `bipbop` HLS test stream and shows the job's status.
+
+- **Save encrypted** keeps it as encrypted local HLS, and **Play offline**
+  plays it with `video_player` through the plugin's local server (Android and
+  iOS).
+- **Export MP4** writes one MP4 to the app's documents directory (Android).
+- **Pause**, **Resume** and **Remove** control the running job.
 
 ```bash
-flutter run -d <android-device>
+flutter run
 ```
 
-Android only. For the checks that need a device (MP4 playback, killing the
-process) see [`../tool/device_checks.md`](../tool/device_checks.md).
+The Android app shows the setup a real app needs: `minSdk` 29 and a network
+security config that allows `127.0.0.1`. The iOS app sets
+`NSAllowsLocalNetworking` in `Info.plist`.
