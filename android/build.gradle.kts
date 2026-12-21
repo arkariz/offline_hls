@@ -46,6 +46,7 @@ android {
 
     defaultConfig {
         minSdk = 29
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }
 
@@ -80,4 +81,8 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     // android.jar only ships a stub of org.json on the JVM.
     testImplementation("org.json:json:20240303")
+
+    // Device tests (MediaMuxer, MediaStore): ./gradlew :offline_hls:connectedDebugAndroidTest
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

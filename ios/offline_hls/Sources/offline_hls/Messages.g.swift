@@ -493,7 +493,7 @@ enum HlsJobPhase: Int, CaseIterable {
 
 /// State of a job. [errorCode] is only set in [HlsJobPhase.failed]:
 /// `url_expired`, `network`, `no_space`, `unsupported_protocol`,
-/// `unexpected_content`, `mux_failed`, `internal`.
+/// `unexpected_content`, `mux_failed`, `save_failed`, `internal`.
 ///
 /// Generated class from Pigeon that represents data sent in messages.
 struct HlsJobStatus: Hashable, CustomStringConvertible {
@@ -506,6 +506,9 @@ struct HlsJobStatus: Hashable, CustomStringConvertible {
   var errorCode: String? = nil
   /// Absolute path of the finished file; set in [HlsJobPhase.done].
   var outputPath: String? = nil
+  /// `content://` URI of the finished gallery item; set in [HlsJobPhase.done]
+  /// instead of [outputPath].
+  var outputUri: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -517,6 +520,7 @@ struct HlsJobStatus: Hashable, CustomStringConvertible {
     let totalIsEstimate = pigeonVar_list[4] as! Bool
     let errorCode: String? = nilOrValue(pigeonVar_list[5])
     let outputPath: String? = nilOrValue(pigeonVar_list[6])
+    let outputUri: String? = nilOrValue(pigeonVar_list[7])
 
     return HlsJobStatus(
       id: id,
@@ -525,7 +529,8 @@ struct HlsJobStatus: Hashable, CustomStringConvertible {
       totalBytes: totalBytes,
       totalIsEstimate: totalIsEstimate,
       errorCode: errorCode,
-      outputPath: outputPath
+      outputPath: outputPath,
+      outputUri: outputUri
     )
   }
   func toList() -> [Any?] {
@@ -537,13 +542,14 @@ struct HlsJobStatus: Hashable, CustomStringConvertible {
       totalIsEstimate,
       errorCode,
       outputPath,
+      outputUri,
     ]
   }
   static func == (lhs: HlsJobStatus, rhs: HlsJobStatus) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return MessagesPigeonInternal.deepEquals(lhs.id, rhs.id) && MessagesPigeonInternal.deepEquals(lhs.phase, rhs.phase) && MessagesPigeonInternal.deepEquals(lhs.receivedBytes, rhs.receivedBytes) && MessagesPigeonInternal.deepEquals(lhs.totalBytes, rhs.totalBytes) && MessagesPigeonInternal.deepEquals(lhs.totalIsEstimate, rhs.totalIsEstimate) && MessagesPigeonInternal.deepEquals(lhs.errorCode, rhs.errorCode) && MessagesPigeonInternal.deepEquals(lhs.outputPath, rhs.outputPath)
+    return MessagesPigeonInternal.deepEquals(lhs.id, rhs.id) && MessagesPigeonInternal.deepEquals(lhs.phase, rhs.phase) && MessagesPigeonInternal.deepEquals(lhs.receivedBytes, rhs.receivedBytes) && MessagesPigeonInternal.deepEquals(lhs.totalBytes, rhs.totalBytes) && MessagesPigeonInternal.deepEquals(lhs.totalIsEstimate, rhs.totalIsEstimate) && MessagesPigeonInternal.deepEquals(lhs.errorCode, rhs.errorCode) && MessagesPigeonInternal.deepEquals(lhs.outputPath, rhs.outputPath) && MessagesPigeonInternal.deepEquals(lhs.outputUri, rhs.outputUri)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -555,10 +561,96 @@ struct HlsJobStatus: Hashable, CustomStringConvertible {
     MessagesPigeonInternal.deepHash(value: totalIsEstimate, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: errorCode, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: outputPath, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: outputUri, hasher: &hasher)
   }
 
   public var description: String {
-    return "HlsJobStatus(id: \(String(describing: id)), phase: \(String(describing: phase)), receivedBytes: \(String(describing: receivedBytes)), totalBytes: \(String(describing: totalBytes)), totalIsEstimate: \(String(describing: totalIsEstimate)), errorCode: \(String(describing: errorCode)), outputPath: \(String(describing: outputPath)))"
+    return "HlsJobStatus(id: \(String(describing: id)), phase: \(String(describing: phase)), receivedBytes: \(String(describing: receivedBytes)), totalBytes: \(String(describing: totalBytes)), totalIsEstimate: \(String(describing: totalIsEstimate)), errorCode: \(String(describing: errorCode)), outputPath: \(String(describing: outputPath)), outputUri: \(String(describing: outputUri)))"
+  }
+}
+
+/// What `export` was asked to do. Exactly one of [outputPath] and
+/// [galleryPath] (with [galleryName]) is set.
+///
+/// Generated class from Pigeon that represents data sent in messages.
+struct HlsExportRequest: Hashable, CustomStringConvertible {
+  var id: String
+  var url: String
+  var headers: [String: String]
+  /// Keep only the audio track (M4A) instead of the video (MP4).
+  var audioOnly: Bool
+  /// Media playlist with the audio track, when it is separate.
+  var audioUrl: String? = nil
+  var audioHeaders: [String: String]? = nil
+  var outputPath: String? = nil
+  var galleryPath: String? = nil
+  var galleryName: String? = nil
+  var notificationTitle: String? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> HlsExportRequest? {
+    let id = pigeonVar_list[0] as! String
+    let url = pigeonVar_list[1] as! String
+    let headers = pigeonVar_list[2] as! [String: String]
+    let audioOnly = pigeonVar_list[3] as! Bool
+    let audioUrl: String? = nilOrValue(pigeonVar_list[4])
+    let audioHeaders: [String: String]? = nilOrValue(pigeonVar_list[5])
+    let outputPath: String? = nilOrValue(pigeonVar_list[6])
+    let galleryPath: String? = nilOrValue(pigeonVar_list[7])
+    let galleryName: String? = nilOrValue(pigeonVar_list[8])
+    let notificationTitle: String? = nilOrValue(pigeonVar_list[9])
+
+    return HlsExportRequest(
+      id: id,
+      url: url,
+      headers: headers,
+      audioOnly: audioOnly,
+      audioUrl: audioUrl,
+      audioHeaders: audioHeaders,
+      outputPath: outputPath,
+      galleryPath: galleryPath,
+      galleryName: galleryName,
+      notificationTitle: notificationTitle
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      id,
+      url,
+      headers,
+      audioOnly,
+      audioUrl,
+      audioHeaders,
+      outputPath,
+      galleryPath,
+      galleryName,
+      notificationTitle,
+    ]
+  }
+  static func == (lhs: HlsExportRequest, rhs: HlsExportRequest) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return MessagesPigeonInternal.deepEquals(lhs.id, rhs.id) && MessagesPigeonInternal.deepEquals(lhs.url, rhs.url) && MessagesPigeonInternal.deepEquals(lhs.headers, rhs.headers) && MessagesPigeonInternal.deepEquals(lhs.audioOnly, rhs.audioOnly) && MessagesPigeonInternal.deepEquals(lhs.audioUrl, rhs.audioUrl) && MessagesPigeonInternal.deepEquals(lhs.audioHeaders, rhs.audioHeaders) && MessagesPigeonInternal.deepEquals(lhs.outputPath, rhs.outputPath) && MessagesPigeonInternal.deepEquals(lhs.galleryPath, rhs.galleryPath) && MessagesPigeonInternal.deepEquals(lhs.galleryName, rhs.galleryName) && MessagesPigeonInternal.deepEquals(lhs.notificationTitle, rhs.notificationTitle)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("HlsExportRequest")
+    MessagesPigeonInternal.deepHash(value: id, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: url, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: headers, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: audioOnly, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: audioUrl, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: audioHeaders, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: outputPath, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: galleryPath, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: galleryName, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: notificationTitle, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "HlsExportRequest(id: \(String(describing: id)), url: \(String(describing: url)), headers: \(String(describing: headers)), audioOnly: \(String(describing: audioOnly)), audioUrl: \(String(describing: audioUrl)), audioHeaders: \(String(describing: audioHeaders)), outputPath: \(String(describing: outputPath)), galleryPath: \(String(describing: galleryPath)), galleryName: \(String(describing: galleryName)), notificationTitle: \(String(describing: notificationTitle)))"
   }
 }
 
@@ -634,6 +726,8 @@ private class MessagesPigeonCodecReader: FlutterStandardReader {
     case 130:
       return HlsJobStatus.fromList(self.readValue() as! [Any?])
     case 131:
+      return HlsExportRequest.fromList(self.readValue() as! [Any?])
+    case 132:
       return OfflineAssetInfo.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -649,8 +743,11 @@ private class MessagesPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? HlsJobStatus {
       super.writeByte(130)
       super.writeValue(value.toList())
-    } else if let value = value as? OfflineAssetInfo {
+    } else if let value = value as? HlsExportRequest {
       super.writeByte(131)
+      super.writeValue(value.toList())
+    } else if let value = value as? OfflineAssetInfo {
+      super.writeByte(132)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -678,6 +775,8 @@ protocol OfflineHlsHostApi {
   /// is replaced and already downloaded segments are reused when the stream is
   /// unchanged. No effect while that job is running.
   func exportMp4(id: String, url: String, headers: [String: String], outputPath: String) throws
+  /// Starts a job for [request]. Same lifecycle as [exportMp4]. Android only.
+  func export(request: HlsExportRequest) throws
   /// Starts a job that keeps the stream as HLS re-encrypted at rest instead of
   /// an MP4. Same lifecycle as [exportMp4]. [expiresInMs] counts from
   /// completion; null means the asset never expires.
@@ -687,6 +786,14 @@ protocol OfflineHlsHostApi {
   /// Continues a paused or failed job with its stored spec, or with [newUrl]
   /// when given (for example a freshly signed URL after `url_expired`).
   func resume(id: String, newUrl: String?) throws
+  /// Like [resume], with a new URL for the separate audio playlist too.
+  /// Android only.
+  func resumeExport(id: String, newUrl: String?, newAudioUrl: String?) throws
+  /// Restricts downloads to unmetered networks. Stored natively; applies at
+  /// once to jobs that are not finished. Android only.
+  func setUnmeteredOnly(enabled: Bool) throws
+  /// The stored value; false by default. Android only.
+  func isUnmeteredOnly() throws -> Bool
   /// Stops the job and deletes its segments and records. A finished output
   /// file is not touched. Safe for unknown ids.
   func remove(id: String) throws
@@ -734,6 +841,22 @@ class OfflineHlsHostApiSetup {
       }
     } else {
       exportMp4Channel.setMessageHandler(nil)
+    }
+    /// Starts a job for [request]. Same lifecycle as [exportMp4]. Android only.
+    let exportChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.export\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      exportChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let requestArg = args[0] as! HlsExportRequest
+        do {
+          try api.export(request: requestArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      exportChannel.setMessageHandler(nil)
     }
     /// Starts a job that keeps the stream as HLS re-encrypted at rest instead of
     /// an MP4. Same lifecycle as [exportMp4]. [expiresInMs] counts from
@@ -789,6 +912,56 @@ class OfflineHlsHostApiSetup {
       }
     } else {
       resumeChannel.setMessageHandler(nil)
+    }
+    /// Like [resume], with a new URL for the separate audio playlist too.
+    /// Android only.
+    let resumeExportChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.resumeExport\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      resumeExportChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let idArg = args[0] as! String
+        let newUrlArg: String? = nilOrValue(args[1])
+        let newAudioUrlArg: String? = nilOrValue(args[2])
+        do {
+          try api.resumeExport(id: idArg, newUrl: newUrlArg, newAudioUrl: newAudioUrlArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      resumeExportChannel.setMessageHandler(nil)
+    }
+    /// Restricts downloads to unmetered networks. Stored natively; applies at
+    /// once to jobs that are not finished. Android only.
+    let setUnmeteredOnlyChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.setUnmeteredOnly\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      setUnmeteredOnlyChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let enabledArg = args[0] as! Bool
+        do {
+          try api.setUnmeteredOnly(enabled: enabledArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      setUnmeteredOnlyChannel.setMessageHandler(nil)
+    }
+    /// The stored value; false by default. Android only.
+    let isUnmeteredOnlyChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.isUnmeteredOnly\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      isUnmeteredOnlyChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.isUnmeteredOnly()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      isUnmeteredOnlyChannel.setMessageHandler(nil)
     }
     /// Stops the job and deletes its segments and records. A finished output
     /// file is not touched. Safe for unknown ids.

@@ -50,6 +50,9 @@ abstract final class HlsErrorCode {
   /// The segments were downloaded but could not be remuxed into an MP4.
   static const muxFailed = 'mux_failed';
 
+  /// The finished media could not be saved to the gallery.
+  static const saveFailed = 'save_failed';
+
   /// Anything else, including a job that lost its background worker.
   static const internal = 'internal';
 }
@@ -66,9 +69,10 @@ class HlsJobStatus {
     this.totalBytes,
     this.errorCode,
     this.outputPath,
+    this.outputUri,
   });
 
-  /// The id given to `exportMp4`.
+  /// The id given when the job was started.
   final String id;
 
   /// Where the job is.
@@ -93,6 +97,10 @@ class HlsJobStatus {
   /// directory, which is not playable on its own: use `playbackUrl`.
   final String? outputPath;
 
+  /// `content://` URI of the finished gallery item; only set when [phase] is
+  /// [HlsJobPhase.done] and the job was exported to the gallery.
+  final Uri? outputUri;
+
   /// Download progress between 0 and 1, or null while [totalBytes] is unknown.
   double? get progress {
     final total = totalBytes;
@@ -109,15 +117,25 @@ class HlsJobStatus {
       other.totalBytes == totalBytes &&
       other.totalIsEstimate == totalIsEstimate &&
       other.errorCode == errorCode &&
-      other.outputPath == outputPath;
+      other.outputPath == outputPath &&
+      other.outputUri == outputUri;
 
   @override
-  int get hashCode => Object.hash(id, phase, receivedBytes, totalBytes,
-      totalIsEstimate, errorCode, outputPath);
+  int get hashCode => Object.hash(
+        id,
+        phase,
+        receivedBytes,
+        totalBytes,
+        totalIsEstimate,
+        errorCode,
+        outputPath,
+        outputUri,
+      );
 
   @override
   String toString() => 'HlsJobStatus($id, ${phase.name}, '
       '$receivedBytes/${totalBytes ?? '?'} bytes'
       '${errorCode == null ? '' : ', error: $errorCode'}'
-      '${outputPath == null ? '' : ', output: $outputPath'})';
+      '${outputPath == null ? '' : ', output: $outputPath'}'
+      '${outputUri == null ? '' : ', output: $outputUri'})';
 }

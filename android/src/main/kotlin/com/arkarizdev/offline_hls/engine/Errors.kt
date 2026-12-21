@@ -8,6 +8,12 @@ class DownloadException(val code: String, message: String? = null) : IOException
 /** The small retry budget is spent; the caller may reschedule the whole job. */
 class RetriesExhaustedException(cause: Throwable?) : IOException("retries exhausted", cause)
 
+/** The network in use is not one the app allows; the job waits for another. */
+class NetworkNotAllowedException : IOException("network not allowed")
+
+/** Pause, remove, or a newer run took the job over. */
+internal class SupersededException : RuntimeException()
+
 /** Remuxing into the final container failed. Mapped to `mux_failed`. */
 class MuxException(message: String, cause: Throwable? = null) : Exception(message, cause)
 

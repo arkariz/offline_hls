@@ -17,19 +17,14 @@ internal class NetworkWatcher(context: Context, private val onIdlePhase: (HlsJob
     private val ctx = context.applicationContext
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = report(
-            NetCaps(
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-            ),
-        )
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = report(NetworkProbe.capsOf(caps))
 
         override fun onLost(network: Network) = report(null)
     }
 
     private fun report(caps: NetCaps?) {
         try {
-            onIdlePhase(NetworkPolicy.idlePhase(caps))
+            onIdlePhase(NetworkPolicy.idlePhase(caps, EnginePrefs.isUnmeteredOnly(ctx)))
         } catch (e: Exception) {
             // A status write failed; the next change or the next worker run sets it again.
         }

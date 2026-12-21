@@ -206,4 +206,31 @@ class JobStoreTest {
         assertTrue(store.isCurrent("q", t))
         assertTrue(store.write("q", t, store.statusOf("q")!!.copy(phase = HlsJobPhase.DOWNLOADING), persist = true))
     }
+
+    /** Files exactly as 0.2.0 wrote them. */
+    @Test
+    fun readsJobsStoredBy020() {
+        val d = JobStore(root).dir("old").also { it.mkdirs() }
+        File(d, "spec.json").writeText(
+            """{"id":"old","url":"https://x/v.m3u8","headers":{"Cookie":"a=b"},"outputPath":"/data/out/v.mp4","kind":"MP4","expiresInMs":null}""",
+        )
+        File(d, "status.json").writeText(
+            """{"id":"old","phase":"DOWNLOADING","received":5,"total":null,"estimate":false,"error":null,"output":null}""",
+        )
+        val store = JobStore(root)
+        assertEquals(JobSpec("old", "https://x/v.m3u8", mapOf("Cookie" to "a=b"), "/data/out/v.mp4"), store.readSpec("old"))
+        assertEquals(HlsJobPhase.DOWNLOADING, store.statusOf("old")!!.phase)
+        assertEquals(null, store.statusOf("old")!!.outputUri)
+        assertTrue(store.claim("old") != null)
+    }
+
+    @Test
+    fun newSpecFieldsSurviveARoundTrip() {
+        val spec = JobSpec(
+            "n", "https://x/v.m3u8", emptyMap(), "", audioOnly = false, audioUrl = "https://y/a.m3u8",
+            audioHeaders = mapOf("Referer" to "r"), gallery = GalleryTarget("Movies/X", "n"), title = "T",
+        )
+        JobStore(root).begin(spec)
+        assertEquals(spec, JobStore(root).readSpec("n"))
+    }
 }

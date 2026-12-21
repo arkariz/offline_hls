@@ -44,6 +44,22 @@ public class OfflineHlsPlugin: NSObject, FlutterPlugin, FlutterApplicationLifeCy
     throw PigeonError(code: "unsupported", message: "exportMp4 is not supported on iOS yet.", details: nil)
   }
 
+  func export(request: HlsExportRequest) throws {
+    throw PigeonError(code: "unsupported", message: "export is not supported on iOS yet.", details: nil)
+  }
+
+  func resumeExport(id: String, newUrl: String?, newAudioUrl: String?) throws {
+    throw PigeonError(code: "unsupported", message: "newAudioUrl is not supported on iOS yet.", details: nil)
+  }
+
+  func setUnmeteredOnly(enabled: Bool) throws {
+    throw PigeonError(code: "unsupported", message: "setUnmeteredOnly is not supported on iOS yet.", details: nil)
+  }
+
+  func isUnmeteredOnly() throws -> Bool {
+    throw PigeonError(code: "unsupported", message: "isUnmeteredOnly is not supported on iOS yet.", details: nil)
+  }
+
   func saveEncrypted(id: String, url: String, headers: [String: String], expiresInMs: Int64?) throws {
     let rt = runtime
     try wrapping {

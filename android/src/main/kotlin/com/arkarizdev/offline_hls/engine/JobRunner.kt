@@ -5,8 +5,10 @@ import com.arkarizdev.offline_hls.HlsJobStatus
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 
 /**
  * Runs one job from the [JobStore] to its end. Everything the WorkManager
@@ -33,10 +35,11 @@ class JobRunner(
 
         /** Retry budget spent but the job may still be rescheduled. */
         data object Retry : Result
+
+        /** Stopped because the network in use is not allowed; run again when another one is there. */
+        data object NetworkNotAllowed : Result
         data class Failed(val code: String) : Result
     }
-
-    private class SupersededException : RuntimeException()
 
     /**
      * Runs job [id] if it is active. [mayRetry]: whether a network failure may
@@ -56,6 +59,8 @@ class JobRunner(
             // Stopped by the system: back to the queue (or waiting for a network).
             run.requeue()
             throw e
+        } catch (e: NetworkNotAllowedException) {
+            if (run.requeue()) Result.NetworkNotAllowed else Result.Superseded
         } catch (e: RetriesExhaustedException) {
             if (mayRetry) {
                 run.requeue()
@@ -75,19 +80,31 @@ class JobRunner(
     private inner class Run(val id: String, val token: Long, val spec: JobSpec) {
         private val workDir = store.dir(id)
         private val output = outputFor(spec)
-        private var received = 0L
-        private var estimate: Long? = null
+        private val audioDir = JobStore.audioDir(workDir)
+
+        // Per playlist: the main one, then the separate audio. Both report from their own thread.
+        private val bytes = LongArray(if (spec.audioUrl == null) 1 else 2)
+        private val estimates = arrayOfNulls<Long>(bytes.size)
         private var lastEmit = 0L
         private var lastPersist = 0L
 
         private fun status(phase: HlsJobPhase, error: String? = null, outputPath: String? = null) =
-            HlsJobStatus(id, phase, received, estimate, estimate != null && phase == HlsJobPhase.DOWNLOADING, error, outputPath)
+            HlsJobStatus(
+                id, phase, bytes.sum(), total(), total() != null && phase == HlsJobPhase.DOWNLOADING, error,
+                outputPath = outputPath.takeIf { spec.gallery == null },
+                outputUri = outputPath.takeIf { spec.gallery != null },
+            )
 
-        fun requeue() {
-            if (!store.isCurrent(id, token)) return
-            try {
+        /** Known once every playlist has an estimate. */
+        private fun total(): Long? = if (estimates.any { it == null }) null else estimates.sumOf { it ?: 0L }
+
+        /** False when another run owns the job. */
+        fun requeue(): Boolean {
+            if (!store.isCurrent(id, token)) return false
+            return try {
                 store.write(id, token, status(idlePhase()), persist = true)
             } catch (_: Exception) {
+                true
             }
         }
 
@@ -119,28 +136,62 @@ class JobRunner(
         }
 
         suspend fun execute() {
-            val sink = output.sink(workDir)
-            received = sink.length()
-            phase(HlsJobPhase.DOWNLOADING)
-            val len = downloader.download(
-                spec.url, spec.headers, workDir, sink,
-                checkSpace = { committed ->
-                    // The remux needs about as much room again as the stream.
-                    if (usableSpace(workDir) < committed + RESERVE_BYTES) throw DownloadException("no_space")
-                },
-                onProgress = { p ->
-                    received = p.bytes
-                    estimate = p.estimate()
-                    if (!store.isCurrent(id, token)) throw SupersededException()
-                    progress()
-                },
+            val sinks = listOfNotNull(
+                output.sink(workDir),
+                spec.audioUrl?.let { ConcatFileSink(File(audioDir, JobStore.STREAM_FILE), refusePackedAudio = true) },
             )
-            received = len
-            estimate = len
+            sinks.forEachIndexed { i, s -> bytes[i] = s.length() }
+            phase(HlsJobPhase.DOWNLOADING)
+            val audioUrl = spec.audioUrl
+            if (audioUrl == null) {
+                fetch(0, spec.url, spec.headers, workDir, sinks[0], null)
+            } else {
+                // Together, so that neither URL expires while waiting for the other playlist.
+                coroutineScope {
+                    launch { fetch(0, spec.url, spec.headers, workDir, sinks[0], VIDEO_CONNECTIONS) }
+                    launch { fetch(1, audioUrl, spec.audioHeaders, audioDir, sinks[1], AUDIO_CONNECTIONS) }
+                }
+            }
             phase(HlsJobPhase.MUXING)
-            val path = output.finish(workDir, currentCoroutineContext().job)
+            val job = currentCoroutineContext().job
+            val path = if (output is GalleryOutput) {
+                if (usableSpace(workDir) < bytes.sum() + RESERVE_BYTES) throw DownloadException("no_space")
+                output.finish(workDir, job) { store.whileCurrent(id, token, it) }
+            } else {
+                output.finish(workDir, job)
+            }
             write(status(HlsJobPhase.DONE, outputPath = path), persist = true)
             store.finish(id, token)
         }
+
+        private suspend fun fetch(i: Int, url: String, headers: Map<String, String>, dir: File, sink: SegmentSink, connections: Int?) {
+            val checkSpace = { _: Long ->
+                // The remux needs about as much room again as the stream.
+                if (usableSpace(workDir) < synchronized(bytes) { bytes.sum() } + RESERVE_BYTES) throw DownloadException("no_space")
+            }
+            val onProgress = { p: HlsDownloader.Progress ->
+                synchronized(bytes) {
+                    bytes[i] = p.bytes
+                    estimates[i] = p.estimate()
+                    if (!store.isCurrent(id, token)) throw SupersededException()
+                    progress()
+                }
+            }
+            val len = if (connections == null) {
+                downloader.download(url, headers, dir, sink, checkSpace = checkSpace, onProgress = onProgress)
+            } else {
+                downloader.download(url, headers, dir, sink, connections, checkSpace, onProgress)
+            }
+            synchronized(bytes) {
+                bytes[i] = len
+                estimates[i] = len
+            }
+        }
+    }
+
+    private companion object {
+        // Together as many as a job with one playlist uses.
+        const val VIDEO_CONNECTIONS = 3
+        const val AUDIO_CONNECTIONS = 1
     }
 }

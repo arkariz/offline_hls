@@ -5,7 +5,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 
 /**
  * What a job produces from the downloaded stream. [JobRunner] downloads into
@@ -25,30 +24,50 @@ interface JobOutput {
 }
 
 /** The consumer a job of this kind needs. */
-internal fun outputFor(spec: JobSpec, wrapper: KeyWrapper, clock: () -> Long = System::currentTimeMillis): JobOutput = when (spec.kind) {
-    JobKind.MP4 -> Mp4Output(spec.outputPath)
-    JobKind.ENCRYPTED_HLS -> EncryptedHlsOutput(File(spec.outputPath), spec.id, spec.expiresInMs, wrapper, clock)
+internal fun outputFor(
+    spec: JobSpec,
+    wrapper: KeyWrapper,
+    gallery: Gallery? = null,
+    clock: () -> Long = System::currentTimeMillis,
+): JobOutput = when {
+    spec.kind == JobKind.ENCRYPTED_HLS -> EncryptedHlsOutput(File(spec.outputPath), spec.id, spec.expiresInMs, wrapper, clock)
+    spec.gallery != null -> GalleryOutput(spec.gallery, MediaSource(spec), checkNotNull(gallery) { "no gallery" })
+    else -> Mp4Output(spec.outputPath, MediaSource(spec))
 }
 
-/** Remuxes the concatenated stream into one MP4 file at [outputPath]. */
+/** The downloaded stream or streams of an export. */
+internal class MediaSource(val audioOnly: Boolean, private val separateAudio: Boolean) {
+    constructor(spec: JobSpec) : this(spec.audioOnly, spec.audioUrl != null)
+
+    fun sink(workDir: File): SegmentSink = ConcatFileSink(File(workDir, JobStore.STREAM_FILE), refusePackedAudio = true)
+
+    fun plan(workDir: File) = RemuxPlan(input(workDir), if (separateAudio) input(JobStore.audioDir(workDir)) else null, audioOnly)
+
+    private fun input(dir: File) = RemuxInput(File(dir, JobStore.STREAM_FILE), HlsDownloader.periods(dir))
+}
+
+/** Remuxes the downloaded stream into one MP4 or M4A file at [outputPath]. */
 internal class Mp4Output(
     private val outputPath: String,
-    private val remux: (src: File, out: String, job: Job) -> Unit = Mp4Remuxer::remux,
+    private val media: MediaSource = MediaSource(audioOnly = false, separateAudio = false),
+    private val remux: (RemuxPlan, MuxTarget, Job) -> Unit = Mp4Remuxer::remux,
 ) : JobOutput {
-    override fun sink(workDir: File): SegmentSink = ConcatFileSink(File(workDir, JobStore.STREAM_FILE))
+    override fun sink(workDir: File): SegmentSink = media.sink(workDir)
 
     override suspend fun finish(workDir: File, job: Job): String {
-        val stream = File(workDir, JobStore.STREAM_FILE)
+        val plan = media.plan(workDir)
         val target = File(outputPath)
         val dir = target.absoluteFile.parentFile ?: throw DownloadException("internal", "no output directory")
         dir.mkdirs()
-        if (dir.usableSpace < stream.length() + RESERVE_BYTES) throw DownloadException("no_space")
+        val size = plan.main.file.length() + (plan.audio?.file?.length() ?: 0L)
+        if (dir.usableSpace < size + RESERVE_BYTES) throw DownloadException("no_space")
         // Written beside the target and renamed, so the final path never holds a partial file.
         val part = File(dir, target.name + ".part")
         try {
-            TsContinuity.repair(stream) { job.ensureActive() }
             try {
-                remux(stream, part.path, job)
+                remux(plan, MuxTarget.Path(part.path), job)
+            } catch (e: DownloadException) {
+                throw e
             } catch (e: IOException) {
                 if (isNoSpace(e)) throw DownloadException("no_space")
                 throw MuxException("remux failed", e)

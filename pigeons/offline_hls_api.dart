@@ -13,6 +13,7 @@ import 'package:pigeon/pigeon.dart';
     swiftOptions: SwiftOptions(),
   ),
 )
+
 /// Phase of a download job.
 ///
 /// [waitingNetwork]: not running because no suitable network is available;
@@ -29,7 +30,7 @@ enum HlsJobPhase {
 
 /// State of a job. [errorCode] is only set in [HlsJobPhase.failed]:
 /// `url_expired`, `network`, `no_space`, `unsupported_protocol`,
-/// `unexpected_content`, `mux_failed`, `internal`.
+/// `unexpected_content`, `mux_failed`, `save_failed`, `internal`.
 class HlsJobStatus {
   HlsJobStatus({
     required this.id,
@@ -39,6 +40,7 @@ class HlsJobStatus {
     this.totalBytes,
     this.errorCode,
     this.outputPath,
+    this.outputUri,
   });
 
   String id;
@@ -52,6 +54,42 @@ class HlsJobStatus {
 
   /// Absolute path of the finished file; set in [HlsJobPhase.done].
   String? outputPath;
+
+  /// `content://` URI of the finished gallery item; set in [HlsJobPhase.done]
+  /// instead of [outputPath].
+  String? outputUri;
+}
+
+/// What `export` was asked to do. Exactly one of [outputPath] and
+/// [galleryPath] (with [galleryName]) is set.
+class HlsExportRequest {
+  HlsExportRequest({
+    required this.id,
+    required this.url,
+    required this.headers,
+    required this.audioOnly,
+    this.audioUrl,
+    this.audioHeaders,
+    this.outputPath,
+    this.galleryPath,
+    this.galleryName,
+    this.notificationTitle,
+  });
+
+  String id;
+  String url;
+  Map<String, String> headers;
+
+  /// Keep only the audio track (M4A) instead of the video (MP4).
+  bool audioOnly;
+
+  /// Media playlist with the audio track, when it is separate.
+  String? audioUrl;
+  Map<String, String>? audioHeaders;
+  String? outputPath;
+  String? galleryPath;
+  String? galleryName;
+  String? notificationTitle;
 }
 
 /// A finished encrypted asset.
@@ -89,6 +127,9 @@ abstract class OfflineHlsHostApi {
     String outputPath,
   );
 
+  /// Starts a job for [request]. Same lifecycle as [exportMp4]. Android only.
+  void export(HlsExportRequest request);
+
   /// Starts a job that keeps the stream as HLS re-encrypted at rest instead of
   /// an MP4. Same lifecycle as [exportMp4]. [expiresInMs] counts from
   /// completion; null means the asset never expires.
@@ -105,6 +146,17 @@ abstract class OfflineHlsHostApi {
   /// Continues a paused or failed job with its stored spec, or with [newUrl]
   /// when given (for example a freshly signed URL after `url_expired`).
   void resume(String id, String? newUrl);
+
+  /// Like [resume], with a new URL for the separate audio playlist too.
+  /// Android only.
+  void resumeExport(String id, String? newUrl, String? newAudioUrl);
+
+  /// Restricts downloads to unmetered networks. Stored natively; applies at
+  /// once to jobs that are not finished. Android only.
+  void setUnmeteredOnly(bool enabled);
+
+  /// The stored value; false by default. Android only.
+  bool isUnmeteredOnly();
 
   /// Stops the job and deletes its segments and records. A finished output
   /// file is not touched. Safe for unknown ids.

@@ -17,6 +17,8 @@ class HlsSegment(
     val length: Long?,
     val key: HlsKey?,
     val sequence: Long,
+    /** The timestamps start anew here (`EXT-X-DISCONTINUITY` before this segment). */
+    val discontinuity: Boolean = false,
 ) {
     /** The explicit IV, or the media sequence number as a 128-bit big-endian integer. */
     fun iv(): ByteArray {
@@ -59,6 +61,7 @@ object HlsPlaylist {
         var pendingBandwidth: Long? = null
         var pendingDuration: Double? = null
         var pendingRange: Pair<Long, Long?>? = null
+        var pendingDiscontinuity = false
         // End of the last sub-range, for BYTERANGE entries that omit the offset.
         var lastRangeUri: String? = null
         var lastRangeEnd = 0L
@@ -84,7 +87,8 @@ object HlsPlaylist {
                         lastRangeUri = uri
                         lastRangeEnd = o + r.first
                     }
-                    segments += HlsSegment(uri, dur, off, len, key, mediaSeq + segments.size)
+                    segments += HlsSegment(uri, dur, off, len, key, mediaSeq + segments.size, pendingDiscontinuity)
+                    pendingDiscontinuity = false
                     pendingDuration = null
                     pendingRange = null
                 }
@@ -99,6 +103,7 @@ object HlsPlaylist {
                     ?: throw DownloadException("unexpected_content", "bad EXTINF")
                 "#EXT-X-MEDIA-SEQUENCE" -> mediaSeq = value.trim().toLongOrNull() ?: 0L
                 "#EXT-X-ENDLIST" -> endList = true
+                "#EXT-X-DISCONTINUITY" -> pendingDiscontinuity = true
                 "#EXT-X-BYTERANGE" -> pendingRange = parseRange(value)
                 "#EXT-X-MAP" -> {
                     // An encrypted init segment is not supported; ignoring the key would corrupt the output silently.

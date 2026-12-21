@@ -26,6 +26,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -43,6 +44,8 @@ class HlsDownloader(
     connectTimeoutMs: Int = 15_000,
     readTimeoutMs: Int = 30_000,
     private val lookAhead: Int = 4,
+    /** Asked before every request; false makes the download stop with [NetworkNotAllowedException]. */
+    private val requestAllowed: () -> Boolean = { true },
 ) {
     private val http = HttpSupport(allowLocalHttp, connectTimeoutMs, readTimeoutMs)
 
@@ -67,6 +70,8 @@ class HlsDownloader(
         val bytes: Long,
         val urlHash: String,
         val firstSha: String?,
+        /** Byte offsets where a period starts, except the first; null in a state written before 0.3.0. */
+        val periods: List<Long>?,
     ) {
         fun toJson(): String = JSONObject()
             .put("segmentCount", segmentCount)
@@ -75,6 +80,7 @@ class HlsDownloader(
             .put("bytes", bytes)
             .put("playlistUrlHash", urlHash)
             .put("firstSegmentSha256", firstSha ?: JSONObject.NULL)
+            .put("periods", periods?.let { JSONArray(it) } ?: JSONObject.NULL)
             .toString()
 
         companion object {
@@ -87,6 +93,7 @@ class HlsDownloader(
                         j.getInt("segmentCount"), j.getDouble("totalDuration"), j.getInt("nextIndex"),
                         j.getLong("bytes"), j.getString("playlistUrlHash"),
                         if (j.isNull("firstSegmentSha256")) null else j.getString("firstSegmentSha256"),
+                        if (j.isNull("periods")) null else j.getJSONArray("periods").let { a -> List(a.length()) { a.getLong(it) } },
                     )
                 }
             } catch (e: Exception) {
@@ -102,17 +109,19 @@ class HlsDownloader(
      * returns the final length of the sink. [workDir] must belong to this
      * download alone. [checkSpace] receives the bytes committed so far and may
      * throw `no_space`; [onProgress] is called after every segment.
+     * [connections]: how many segments to fetch at the same time.
      */
     suspend fun download(
         url: String,
         headers: Map<String, String>,
         workDir: File,
         sink: SegmentSink,
+        connections: Int = lookAhead,
         checkSpace: (Long) -> Unit = {},
         onProgress: (Progress) -> Unit = {},
     ): Long = withContext(Dispatchers.IO) {
         workDir.mkdirs()
-        val s = Session(url, headers, workDir, sink, checkSpace, onProgress)
+        val s = Session(url, headers, workDir, sink, connections, checkSpace, onProgress)
         try {
             s.run()
         } finally {
@@ -126,10 +135,11 @@ class HlsDownloader(
         val headers: Map<String, String>,
         val workDir: File,
         val sink: SegmentSink,
+        val connections: Int,
         val checkSpace: (Long) -> Unit,
         val onProgress: (Progress) -> Unit,
     ) {
-        private val stateFile = File(workDir, "hls-state.json")
+        private val stateFile = File(workDir, STATE_FILE)
         private val urlHash = sha256Hex(url.toByteArray())
         private val originHost = java.net.URL(url).host
         private val keys = ConcurrentHashMap<String, ByteArray>()
@@ -146,7 +156,8 @@ class HlsDownloader(
             val saved = State.read(stateFile)
             // Already complete for the same URL: no network needed.
             if (saved != null && saved.urlHash == urlHash && saved.nextIndex == saved.segmentCount &&
-                saved.segmentCount > 0 && sink.length() == saved.bytes
+                saved.segmentCount > 0 && sink.length() == saved.bytes &&
+                (saved.periods != null || !sink.needsPeriods)
             ) {
                 return saved.bytes
             }
@@ -171,14 +182,14 @@ class HlsDownloader(
                 val window = ArrayDeque<Pair<Int, Deferred<Fetched>>>()
                 var next = st.nextIndex
                 while (st.nextIndex < n) {
-                    while (window.size < lookAhead && next < n) {
+                    while (window.size < connections && next < n) {
                         val i = next++
                         window.addLast(i to async { fetchSegment(media.segments[i], tmp("seg-$i")) })
                     }
                     val (i, d) = window.removeFirst()
                     val f = d.await()
                     checkSpace(st.bytes)
-                    st = commit(st, f, i, i + 1, job, first = i == 0)
+                    st = commit(st, f, i, i + 1, job, first = i == 0, newPeriod = i > 0 && media.segments[i].discontinuity)
                     onProgress(
                         Progress(
                             st.bytes, i + 1, n,
@@ -191,7 +202,7 @@ class HlsDownloader(
         }
 
         /** Commits [f] to the sink, then records the new state. */
-        private fun commit(st: State, f: Fetched, index: Int, nextIndex: Int, job: Job, first: Boolean): State {
+        private fun commit(st: State, f: Fetched, index: Int, nextIndex: Int, job: Job, first: Boolean, newPeriod: Boolean = false): State {
             // A torn commit from a dead process: drop it before adding more.
             if (sink.length() != st.bytes) sink.rollbackTo(st.bytes)
             try {
@@ -202,6 +213,7 @@ class HlsDownloader(
             val ns = State(
                 st.segmentCount, st.totalDuration, nextIndex, st.bytes + f.size, st.urlHash,
                 if (first) f.sha else st.firstSha,
+                if (newPeriod) st.periods.orEmpty() + st.bytes else st.periods,
             )
             writeState(ns)
             return ns
@@ -217,7 +229,7 @@ class HlsDownloader(
         private suspend fun resumeState(saved: State?, media: HlsParsed.Media): State {
             val n = media.segments.size
             val dur = media.totalDuration
-            val fresh = State(n, dur, 0, 0, urlHash, null)
+            val fresh = State(n, dur, 0, 0, urlHash, null, emptyList())
             fun restart(): State {
                 sink.rollbackTo(0)
                 stateFile.delete()
@@ -228,6 +240,9 @@ class HlsDownloader(
             ) {
                 return restart()
             }
+            // Written before periods were recorded: where they start is unknown once one was passed.
+            val passed = (1 until saved.nextIndex).any { media.segments[it].discontinuity }
+            if (saved.periods == null && sink.needsPeriods && passed) return restart()
             if (saved.urlHash != urlHash) {
                 // New URL (e.g. a fresh signature): make sure the first segment is
                 // identical so two renditions are never mixed.
@@ -237,8 +252,8 @@ class HlsDownloader(
                 if (probe.sha != saved.firstSha) return restart()
             }
             if (sink.length() > saved.bytes) sink.rollbackTo(saved.bytes)
-            val st = State(n, dur, saved.nextIndex, saved.bytes, urlHash, saved.firstSha)
-            if (saved.urlHash != urlHash) writeState(st)
+            val st = State(n, dur, saved.nextIndex, saved.bytes, urlHash, saved.firstSha, saved.periods.orEmpty())
+            if (saved.urlHash != urlHash || saved.periods == null) writeState(st)
             return st
         }
 
@@ -248,6 +263,7 @@ class HlsDownloader(
             var failures = 0
             while (true) {
                 coroutineContext.ensureActive()
+                if (!requestAllowed()) throw NetworkNotAllowedException()
                 try {
                     return block()
                 } catch (e: Exception) {
@@ -421,6 +437,11 @@ class HlsDownloader(
     }
 
     companion object {
+        private const val STATE_FILE = "hls-state.json"
+
+        /** Byte offsets in the stream downloaded into [workDir] where each period starts; the first is 0. */
+        fun periods(workDir: File): List<Long> = listOf(0L) + State.read(File(workDir, STATE_FILE))?.periods.orEmpty()
+
         private const val MAX_PLAYLIST = 5 * 1024 * 1024
         const val MIN_SEGMENTS_FOR_ESTIMATE = 3
 

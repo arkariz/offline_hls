@@ -26,6 +26,9 @@ interface SegmentSink {
     /** Whether the sink can take an init segment (`#EXT-X-MAP`, fMP4). If not, such a stream fails with `unsupported_protocol`. */
     val acceptsInitSegment: Boolean get() = true
 
+    /** Whether the output needs [HlsDownloader.periods]; if so, a download that did not record them is not continued blindly. */
+    val needsPeriods: Boolean get() = false
+
     /**
      * Called with the parsed media playlist before anything is committed, on
      * every run (not when a finished download is simply confirmed again).
@@ -50,8 +53,14 @@ interface SegmentSink {
     }
 }
 
-/** Appends every segment to one file: the input of the MP4 remux. */
-class ConcatFileSink(val file: File) : SegmentSink {
+/**
+ * Appends every segment to one file: the input of the MP4 remux.
+ * [refusePackedAudio]: fail on plain `.aac` segments, which the remux cannot
+ * read, with the first segment instead of after the whole download.
+ */
+class ConcatFileSink(val file: File, private val refusePackedAudio: Boolean = false) : SegmentSink {
+    override val needsPeriods: Boolean get() = true
+
     override fun length(): Long = if (file.isFile) file.length() else 0L
 
     override fun rollbackTo(bytes: Long) {
@@ -60,6 +69,9 @@ class ConcatFileSink(val file: File) : SegmentSink {
     }
 
     override fun commit(index: Int, segment: File, size: Long, cancelled: () -> Unit) {
+        if (refusePackedAudio && index == 0 && length() == 0L && isPackedAudio(segment)) {
+            throw DownloadException("unsupported_protocol", "packed audio segments")
+        }
         val before = length()
         try {
             FileOutputStream(file, true).use { out ->
@@ -81,5 +93,13 @@ class ConcatFileSink(val file: File) : SegmentSink {
             if (isNoSpace(e)) throw DownloadException("no_space")
             throw e
         }
+    }
+
+    /** An ID3 tag (where HLS puts the timestamp of packed audio) or an ADTS header. */
+    private fun isPackedAudio(f: File): Boolean = FileInputStream(f).use { ins ->
+        val b = ByteArray(3)
+        if (ins.read(b) < 3) return false
+        val id3 = b[0] == 'I'.code.toByte() && b[1] == 'D'.code.toByte() && b[2] == '3'.code.toByte()
+        id3 || (b[0].toInt() and 0xff == 0xff && b[1].toInt() and 0xf6 == 0xf0)
     }
 }

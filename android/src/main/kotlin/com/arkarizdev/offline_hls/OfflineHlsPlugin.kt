@@ -1,17 +1,12 @@
 package com.arkarizdev.offline_hls
 
 import android.content.Context
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.arkarizdev.offline_hls.engine.AssetState
 import com.arkarizdev.offline_hls.engine.AssetStore
-import com.arkarizdev.offline_hls.engine.DownloadWorker
+import com.arkarizdev.offline_hls.engine.EnginePrefs
 import com.arkarizdev.offline_hls.engine.EngineRuntime
+import com.arkarizdev.offline_hls.engine.GalleryJournal
+import com.arkarizdev.offline_hls.engine.GalleryTarget
 import com.arkarizdev.offline_hls.engine.JobEvents
 import com.arkarizdev.offline_hls.engine.NetworkWatcher
 import com.arkarizdev.offline_hls.engine.JobKind
@@ -19,9 +14,12 @@ import com.arkarizdev.offline_hls.engine.JobSpec
 import com.arkarizdev.offline_hls.engine.JobStore
 import com.arkarizdev.offline_hls.engine.LoopbackProxySelector
 import com.arkarizdev.offline_hls.engine.LoopbackServer
+import com.arkarizdev.offline_hls.engine.MediaStoreGallery
 import com.arkarizdev.offline_hls.engine.NetworkProbe
+import com.arkarizdev.offline_hls.engine.WorkScheduler
 import io.flutter.embedding.engine.plugins.FlutterPlugin
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.Flow
 
 /** Flutter entry point: implements the Pigeon host API on top of WorkManager and the [JobStore]. */
@@ -34,6 +32,9 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
         OfflineHlsHostApi.setUp(binding.binaryMessenger, this)
         // While the app runs, waiting jobs show queued or waitingNetwork as the network changes.
         watcher = NetworkWatcher(binding.applicationContext) { store.refreshIdle(it) }.also { it.start() }
+        val ctx = binding.applicationContext
+        background.execute { WorkScheduler(ctx).reconcile(EngineRuntime.store(ctx)) }
+        sweepGallery()
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -48,27 +49,15 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
     private val store: JobStore get() = EngineRuntime.store(context)
     private val assetStore: AssetStore get() = EngineRuntime.assets(context)
     private var server: LoopbackServer? = null
-    private val wm: WorkManager get() = WorkManager.getInstance(context)
+    private val work: WorkScheduler get() = WorkScheduler(context)
 
-    private fun workName(id: String) = "offline-hls-" + JobStore.keyOf(id)
-    private fun tagOf(id: String) = "job-" + JobStore.keyOf(id)
+    private fun isLive(id: String) = work.isLive(id)
+    private fun enqueue(id: String) = work.enqueue(id)
 
-    /** Some unfinished WorkManager work exists for [id]. A failed query counts as "exists". */
-    private fun isLive(id: String): Boolean = try {
-        wm.getWorkInfosForUniqueWork(workName(id)).get(2, TimeUnit.SECONDS).any { !it.state.isFinished }
-    } catch (e: Exception) {
-        true
-    }
-
-    private fun enqueue(id: String) {
-        val req = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setInputData(workDataOf(DownloadWorker.KEY_ID to id))
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-            .addTag(TAG)
-            .addTag(tagOf(id))
-            .build()
-        wm.enqueueUniqueWork(workName(id), ExistingWorkPolicy.REPLACE, req)
+    /** Deletes gallery items left half-written by jobs that are gone. MediaStore can be slow, so not on the main thread. */
+    private fun sweepGallery() {
+        val ctx = context
+        background.execute { GalleryJournal.sweep(EngineRuntime.store(ctx).orphans, MediaStoreGallery(ctx)) }
     }
 
     override fun exportMp4(id: String, url: String, headers: Map<String, String>, outputPath: String) = store.withLock {
@@ -76,6 +65,25 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
         if (st != null && st.phase in JobStore.ACTIVE && isLive(id)) return@withLock
         store.begin(JobSpec(id, url, headers, outputPath), NetworkProbe.idlePhase(context))
         enqueue(id)
+    }
+
+    override fun export(request: HlsExportRequest) = store.withLock {
+        val id = request.id
+        val st = store.statusOf(id)
+        if (st != null && st.phase in JobStore.ACTIVE && isLive(id)) return@withLock
+        val path = request.galleryPath
+        val name = request.galleryName
+        val spec = JobSpec(
+            id, request.url, request.headers, request.outputPath.orEmpty(),
+            audioOnly = request.audioOnly,
+            audioUrl = request.audioUrl,
+            audioHeaders = request.audioHeaders.orEmpty(),
+            gallery = if (path != null && name != null) GalleryTarget(path, name) else null,
+            title = request.notificationTitle,
+        )
+        store.begin(spec, NetworkProbe.idlePhase(context))
+        enqueue(id)
+        sweepGallery()
     }
 
     override fun saveEncrypted(id: String, url: String, headers: Map<String, String>, expiresInMs: Long?) = store.withLock {
@@ -92,24 +100,26 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
     override fun pause(id: String) = store.withLock {
         // Bump the generation first, then cancel the work: late writes are rejected.
         store.pause(id)
-        wm.cancelUniqueWork(workName(id))
+        work.cancel(id)
         Unit
     }
 
-    override fun resume(id: String, newUrl: String?) = store.withLock {
+    override fun resume(id: String, newUrl: String?) = resumeExport(id, newUrl, null)
+
+    override fun resumeExport(id: String, newUrl: String?, newAudioUrl: String?) = store.withLock {
         val st = store.statusOf(id) ?: return@withLock
         // A job that is already running keeps its URL; the new one applies on the next run.
         if (st.phase in JobStore.ACTIVE && isLive(id)) return@withLock
-        if (store.resume(id, NetworkProbe.idlePhase(context), newUrl) != null) enqueue(id)
+        if (store.resume(id, NetworkProbe.idlePhase(context), newUrl, newAudioUrl) != null) enqueue(id)
     }
 
     override fun remove(id: String) = store.withLock {
         val kind = store.readSpec(id)?.kind
         store.remove(id)
-        wm.cancelUniqueWork(workName(id))
+        work.cancel(id)
         // A finished asset stays (use removeAsset); a half-downloaded one has no use without its job.
         if (kind == JobKind.ENCRYPTED_HLS && assetStore.state(id) == AssetState.INCOMPLETE) assetStore.remove(id)
-        Unit
+        sweepGallery()
     }
 
     @Synchronized
@@ -140,32 +150,33 @@ class OfflineHlsPlugin : FlutterPlugin, OfflineHlsHostApi {
 
     override fun removeAsset(id: String) = store.withLock {
         store.remove(id)
-        wm.cancelUniqueWork(workName(id))
+        work.cancel(id)
         assetStore.remove(id)
-        Unit
+        sweepGallery()
     }
 
     override fun jobs(): List<HlsJobStatus> {
         val all = store.listStatuses()
         if (all.none { it.phase in JobStore.ACTIVE }) return all
-        val live: Set<String>? = try {
-            wm.getWorkInfosByTag(TAG).get(2, TimeUnit.SECONDS)
-                .filter { !it.state.isFinished }
-                .flatMap { it.tags }
-                .toSet()
-        } catch (e: Exception) {
-            null
-        }
+        val live = work.liveTags()
         if (live == null) return all
         // A job that claims to be running without any WorkManager work behind it is dead.
         return all.map {
-            if (it.phase in JobStore.ACTIVE && tagOf(it.id) !in live) it.copy(phase = HlsJobPhase.FAILED, errorCode = "internal") else it
+            if (it.phase in JobStore.ACTIVE && work.tagOf(it.id) !in live) it.copy(phase = HlsJobPhase.FAILED, errorCode = "internal") else it
         }
     }
 
     override fun statusStream(): Flow<HlsJobStatus> = JobEvents.updates
 
+    override fun setUnmeteredOnly(enabled: Boolean) = store.withLock {
+        if (EnginePrefs.isUnmeteredOnly(context) == enabled) return@withLock
+        EnginePrefs.setUnmeteredOnly(context, enabled)
+        work.applyConstraint(store)
+    }
+
+    override fun isUnmeteredOnly(): Boolean = EnginePrefs.isUnmeteredOnly(context)
+
     private companion object {
-        const val TAG = "offline-hls"
+        val background: ExecutorService = Executors.newSingleThreadExecutor()
     }
 }

@@ -318,7 +318,7 @@ enum HlsJobPhase {
 
 /// State of a job. [errorCode] is only set in [HlsJobPhase.failed]:
 /// `url_expired`, `network`, `no_space`, `unsupported_protocol`,
-/// `unexpected_content`, `mux_failed`, `internal`.
+/// `unexpected_content`, `mux_failed`, `save_failed`, `internal`.
 class HlsJobStatus {
   HlsJobStatus({
     required this.id,
@@ -328,6 +328,7 @@ class HlsJobStatus {
     required this.totalIsEstimate,
     this.errorCode,
     this.outputPath,
+    this.outputUri,
   });
 
   String id;
@@ -346,6 +347,10 @@ class HlsJobStatus {
   /// Absolute path of the finished file; set in [HlsJobPhase.done].
   String? outputPath;
 
+  /// `content://` URI of the finished gallery item; set in [HlsJobPhase.done]
+  /// instead of [outputPath].
+  String? outputUri;
+
   List<Object?> _toList() {
     return <Object?>[
       id,
@@ -355,6 +360,7 @@ class HlsJobStatus {
       totalIsEstimate,
       errorCode,
       outputPath,
+      outputUri,
     ];
   }
 
@@ -371,6 +377,7 @@ class HlsJobStatus {
       totalIsEstimate: result[4]! as bool,
       errorCode: result[5] as String?,
       outputPath: result[6] as String?,
+      outputUri: result[7] as String?,
     );
   }
 
@@ -383,7 +390,7 @@ class HlsJobStatus {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(id, other.id) && _deepEquals(phase, other.phase) && _deepEquals(receivedBytes, other.receivedBytes) && _deepEquals(totalBytes, other.totalBytes) && _deepEquals(totalIsEstimate, other.totalIsEstimate) && _deepEquals(errorCode, other.errorCode) && _deepEquals(outputPath, other.outputPath);
+    return _deepEquals(id, other.id) && _deepEquals(phase, other.phase) && _deepEquals(receivedBytes, other.receivedBytes) && _deepEquals(totalBytes, other.totalBytes) && _deepEquals(totalIsEstimate, other.totalIsEstimate) && _deepEquals(errorCode, other.errorCode) && _deepEquals(outputPath, other.outputPath) && _deepEquals(outputUri, other.outputUri);
   }
 
   @override
@@ -392,7 +399,101 @@ class HlsJobStatus {
 
   @override
   String toString() {
-    return 'HlsJobStatus(id: $id, phase: $phase, receivedBytes: $receivedBytes, totalBytes: $totalBytes, totalIsEstimate: $totalIsEstimate, errorCode: $errorCode, outputPath: $outputPath)';
+    return 'HlsJobStatus(id: $id, phase: $phase, receivedBytes: $receivedBytes, totalBytes: $totalBytes, totalIsEstimate: $totalIsEstimate, errorCode: $errorCode, outputPath: $outputPath, outputUri: $outputUri)';
+  }
+}
+
+/// What `export` was asked to do. Exactly one of [outputPath] and
+/// [galleryPath] (with [galleryName]) is set.
+class HlsExportRequest {
+  HlsExportRequest({
+    required this.id,
+    required this.url,
+    required this.headers,
+    required this.audioOnly,
+    this.audioUrl,
+    this.audioHeaders,
+    this.outputPath,
+    this.galleryPath,
+    this.galleryName,
+    this.notificationTitle,
+  });
+
+  String id;
+
+  String url;
+
+  Map<String, String> headers;
+
+  /// Keep only the audio track (M4A) instead of the video (MP4).
+  bool audioOnly;
+
+  /// Media playlist with the audio track, when it is separate.
+  String? audioUrl;
+
+  Map<String, String>? audioHeaders;
+
+  String? outputPath;
+
+  String? galleryPath;
+
+  String? galleryName;
+
+  String? notificationTitle;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      id,
+      url,
+      headers,
+      audioOnly,
+      audioUrl,
+      audioHeaders,
+      outputPath,
+      galleryPath,
+      galleryName,
+      notificationTitle,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static HlsExportRequest decode(Object result) {
+    result as List<Object?>;
+    return HlsExportRequest(
+      id: result[0]! as String,
+      url: result[1]! as String,
+      headers: (result[2]! as Map<Object?, Object?>).cast<String, String>(),
+      audioOnly: result[3]! as bool,
+      audioUrl: result[4] as String?,
+      audioHeaders: (result[5] as Map<Object?, Object?>?)?.cast<String, String>(),
+      outputPath: result[6] as String?,
+      galleryPath: result[7] as String?,
+      galleryName: result[8] as String?,
+      notificationTitle: result[9] as String?,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! HlsExportRequest || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(id, other.id) && _deepEquals(url, other.url) && _deepEquals(headers, other.headers) && _deepEquals(audioOnly, other.audioOnly) && _deepEquals(audioUrl, other.audioUrl) && _deepEquals(audioHeaders, other.audioHeaders) && _deepEquals(outputPath, other.outputPath) && _deepEquals(galleryPath, other.galleryPath) && _deepEquals(galleryName, other.galleryName) && _deepEquals(notificationTitle, other.notificationTitle);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'HlsExportRequest(id: $id, url: $url, headers: $headers, audioOnly: $audioOnly, audioUrl: $audioUrl, audioHeaders: $audioHeaders, outputPath: $outputPath, galleryPath: $galleryPath, galleryName: $galleryName, notificationTitle: $notificationTitle)';
   }
 }
 
@@ -479,8 +580,11 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is HlsJobStatus) {
       buffer.putUint8(130);
       writeValue(buffer, value.encode());
-    }    else if (value is OfflineAssetInfo) {
+    }    else if (value is HlsExportRequest) {
       buffer.putUint8(131);
+      writeValue(buffer, value.encode());
+    }    else if (value is OfflineAssetInfo) {
+      buffer.putUint8(132);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -496,6 +600,8 @@ class _PigeonCodec extends StandardMessageCodec {
       case 130:
         return HlsJobStatus.decode(readValue(buffer)!);
       case 131:
+        return HlsExportRequest.decode(readValue(buffer)!);
+      case 132:
         return OfflineAssetInfo.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -531,6 +637,24 @@ class OfflineHlsHostApi {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, url, headers, outputPath]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Starts a job for [request]. Same lifecycle as [exportMp4]. Android only.
+  Future<void> export(HlsExportRequest request) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.export$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[request]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
         pigeonVar_replyList,
@@ -595,6 +719,63 @@ class OfflineHlsHostApi {
         isNullValid: true,
     )
     ;
+  }
+
+  /// Like [resume], with a new URL for the separate audio playlist too.
+  /// Android only.
+  Future<void> resumeExport(String id, String? newUrl, String? newAudioUrl) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.resumeExport$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, newUrl, newAudioUrl]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Restricts downloads to unmetered networks. Stored natively; applies at
+  /// once to jobs that are not finished. Android only.
+  Future<void> setUnmeteredOnly(bool enabled) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.setUnmeteredOnly$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[enabled]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// The stored value; false by default. Android only.
+  Future<bool> isUnmeteredOnly() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.isUnmeteredOnly$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
   }
 
   /// Stops the job and deletes its segments and records. A finished output

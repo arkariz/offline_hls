@@ -14,6 +14,9 @@ package com.arkarizdev.offline_hls.engine
 internal class AudioTiming(private val frameUs: Double) {
     private var last = Double.NaN
 
+    /** Where the next frame belongs if nothing is missing; null before the first. */
+    val expectedUs: Long? get() = if (last.isNaN()) null else Math.round(last + frameUs)
+
     /** Timestamp to write for a frame the extractor stamped [timeUs]. */
     fun next(timeUs: Long): Long {
         // Trust the extractor unless the frame is more than half a frame early.

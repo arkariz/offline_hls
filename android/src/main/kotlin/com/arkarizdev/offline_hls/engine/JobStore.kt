@@ -29,6 +29,15 @@ data class JobSpec(
     val kind: JobKind = JobKind.MP4,
     /** Lifetime of an encrypted asset, counted from completion; null for no expiry. */
     val expiresInMs: Long? = null,
+    /** Keep only the audio track. */
+    val audioOnly: Boolean = false,
+    /** Media playlist of a separate audio track. */
+    val audioUrl: String? = null,
+    val audioHeaders: Map<String, String> = emptyMap(),
+    /** Save to the gallery instead of [outputPath], which is empty then. */
+    val gallery: GalleryTarget? = null,
+    /** Shown in notifications; null for the file name. */
+    val title: String? = null,
 )
 
 /**
@@ -52,6 +61,10 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
 
     /** The downloaded, decrypted stream while the job runs. */
     fun streamFile(id: String): File = File(dir(id), STREAM_FILE)
+    private fun journalFile(id: String) = File(dir(id), GalleryJournal.FILE)
+
+    /** Notes about gallery items whose job is gone. */
+    val orphans: File = File(root.absoluteFile.parentFile, root.name + "_orphans")
     private fun specFile(id: String) = File(dir(id), "spec.json")
     private fun statusFile(id: String) = File(dir(id), "status.json")
 
@@ -94,6 +107,8 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
         val id = spec.id
         dir(id).mkdirs()
         bump(id)
+        if (spec.gallery == null || GalleryJournal(journalFile(id)).read()?.target != spec.gallery) disown(id)
+        if (spec.audioUrl == null) audioDir(dir(id)).deleteRecursively()
         writeAtomic(specFile(id), specToJson(spec).toString())
         val st = fresh(id, phase)
         put(id, st, persist = true)
@@ -114,10 +129,11 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
      * Sets [phase] with the stored spec, optionally with a new URL; null when
      * there is no spec. Also used to enqueue again.
      */
-    fun resume(id: String, phase: HlsJobPhase = HlsJobPhase.QUEUED, newUrl: String? = null): HlsJobStatus? = synchronized(lock) {
+    fun resume(id: String, phase: HlsJobPhase = HlsJobPhase.QUEUED, newUrl: String? = null, newAudioUrl: String? = null): HlsJobStatus? = synchronized(lock) {
         val spec = readSpec(id) ?: return null
         bump(id)
-        if (newUrl != null && newUrl != spec.url) writeAtomic(specFile(id), specToJson(spec.copy(url = newUrl)).toString())
+        val renewed = spec.copy(url = newUrl ?: spec.url, audioUrl = spec.audioUrl?.let { newAudioUrl ?: it })
+        if (renewed != spec) writeAtomic(specFile(id), specToJson(renewed).toString())
         val st = fresh(id, phase)
         put(id, st, persist = true)
         st
@@ -140,12 +156,34 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
         changed
     }
 
+    /**
+     * Takes every waiting or downloading job from its worker, for a new run
+     * under other conditions, and returns the ids. Paused jobs stay paused and
+     * a job that is already muxing keeps running.
+     */
+    fun restartDownloads(phase: HlsJobPhase): List<String> = synchronized(lock) {
+        listStatuses().filter { it.phase in ACTIVE && it.phase != HlsJobPhase.MUXING }
+            .mapNotNull { st -> st.id.takeIf { resume(it, phase) != null } }
+    }
+
     /** Deletes everything without emitting. */
     fun remove(id: String) = synchronized(lock) {
         bump(id)
         latest.remove(id)
+        disown(id)
         dir(id).deleteRecursively()
         Unit
+    }
+
+    /**
+     * Moves the note about a gallery item out of the job, so the item can be
+     * settled later ([GalleryJournal.sweep]) even if the process dies now.
+     */
+    private fun disown(id: String) {
+        val f = journalFile(id)
+        if (!f.isFile) return
+        orphans.mkdirs()
+        Files.move(f.toPath(), File(orphans, "${keyOf(id)}-${System.nanoTime()}.json").toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
     // --- mutations from the worker (with token) ---
@@ -163,6 +201,13 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
             put(id, status, persist)
             true
         }
+
+    /** Runs [block] only while [token] owns the job; nothing can take the job over in between. */
+    fun whileCurrent(id: String, token: Long, block: () -> Unit): Boolean = synchronized(lock) {
+        if (!alive(id, token)) return false
+        block()
+        true
+    }
 
     /** After done: only status.json stays. */
     fun finish(id: String, token: Long): Boolean = synchronized(lock) {
@@ -184,7 +229,7 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
         sink(st)
     }
 
-    private fun existingBytes(id: String): Long = streamFile(id).let { if (it.isFile) it.length() else 0L }
+    private fun existingBytes(id: String): Long = listOf(streamFile(id), File(audioDir(dir(id)), STREAM_FILE)).sumOf { if (it.isFile) it.length() else 0L }
 
     private fun readStatus(f: File): HlsJobStatus? = try {
         if (f.isFile) statusFromJson(JSONObject(f.readText())) else null
@@ -194,6 +239,9 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
 
     companion object {
         const val STREAM_FILE = "stream.bin"
+
+        /** Work directory of the separate audio playlist. */
+        fun audioDir(jobDir: File) = File(jobDir, "audio")
 
         /** Phases of a job that waits for a worker. */
         val IDLE = setOf(HlsJobPhase.QUEUED, HlsJobPhase.WAITING_NETWORK)
@@ -225,6 +273,7 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
             .put("estimate", s.totalIsEstimate)
             .put("error", s.errorCode ?: JSONObject.NULL)
             .put("output", s.outputPath ?: JSONObject.NULL)
+            .put("outputUri", s.outputUri ?: JSONObject.NULL)
 
         fun statusFromJson(j: JSONObject): HlsJobStatus = HlsJobStatus(
             id = j.getString("id"),
@@ -234,6 +283,7 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
             totalIsEstimate = j.optBoolean("estimate", false),
             errorCode = if (j.isNull("error")) null else j.getString("error"),
             outputPath = if (j.isNull("output")) null else j.getString("output"),
+            outputUri = if (j.isNull("outputUri")) null else j.getString("outputUri"),
         )
 
         fun specToJson(s: JobSpec): JSONObject = JSONObject()
@@ -243,16 +293,27 @@ class JobStore(val root: File, private val sink: (HlsJobStatus) -> Unit = {}) {
             .put("outputPath", s.outputPath)
             .put("kind", s.kind.name)
             .put("expiresInMs", s.expiresInMs ?: JSONObject.NULL)
+            .put("media", if (s.audioOnly) "audio" else "video")
+            .put("audioUrl", s.audioUrl ?: JSONObject.NULL)
+            .put("audioHeaders", JSONObject(s.audioHeaders))
+            .put("gallery", s.gallery?.let { JSONObject().put("path", it.relativePath).put("name", it.displayName) } ?: JSONObject.NULL)
+            .put("title", s.title ?: JSONObject.NULL)
 
+        /** Fields added after 0.2.0 may be missing: such a job is a plain video export. */
         fun specFromJson(j: JSONObject): JobSpec {
-            val h = j.getJSONObject("headers")
+            fun headers(key: String) = j.optJSONObject(key)?.let { h -> h.keys().asSequence().associateWith { h.getString(it) } }.orEmpty()
             return JobSpec(
                 id = j.getString("id"),
                 url = j.getString("url"),
-                headers = h.keys().asSequence().associateWith { h.getString(it) },
+                headers = headers("headers"),
                 outputPath = j.getString("outputPath"),
                 kind = if (j.has("kind")) JobKind.valueOf(j.getString("kind")) else JobKind.MP4,
                 expiresInMs = if (j.isNull("expiresInMs")) null else j.getLong("expiresInMs"),
+                audioOnly = j.optString("media") == "audio",
+                audioUrl = if (j.isNull("audioUrl")) null else j.getString("audioUrl"),
+                audioHeaders = headers("audioHeaders"),
+                gallery = j.optJSONObject("gallery")?.let { GalleryTarget(it.getString("path"), it.getString("name")) },
+                title = if (j.isNull("title")) null else j.getString("title"),
             )
         }
     }

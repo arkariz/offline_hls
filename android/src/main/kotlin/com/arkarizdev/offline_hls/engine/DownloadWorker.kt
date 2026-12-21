@@ -18,13 +18,17 @@ internal class DownloadWorker(context: Context, params: WorkerParameters) : Coro
     private suspend fun work(id: String): Result {
         val store = EngineRuntime.store(applicationContext)
         val spec = store.readSpec(id) ?: return Result.success()
-        val title = File(spec.outputPath).let { if (spec.kind == JobKind.MP4) it.name else spec.id }
+        val title = spec.title ?: when {
+            spec.kind == JobKind.ENCRYPTED_HLS -> spec.id
+            spec.gallery != null -> spec.gallery.displayName
+            else -> File(spec.outputPath).name
+        }
         val notifier = Notifier(applicationContext)
         val debuggable = (applicationContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         val runner = JobRunner(
             store = store,
-            downloader = HlsDownloader(allowLocalHttp = debuggable),
-            outputFor = { outputFor(it, EngineRuntime.assets(applicationContext).wrapper) },
+            downloader = HlsDownloader(allowLocalHttp = debuggable, requestAllowed = { NetworkProbe.requestAllowed(applicationContext) }),
+            outputFor = { outputFor(it, EngineRuntime.assets(applicationContext).wrapper, MediaStoreGallery(applicationContext)) },
             idlePhase = { NetworkProbe.idlePhase(applicationContext) },
             onProgress = { notifier.update(id, title, it.receivedBytes, it.totalBytes) },
         )
@@ -41,6 +45,11 @@ internal class DownloadWorker(context: Context, params: WorkerParameters) : Coro
                 }
                 JobRunner.Result.Superseded -> Result.success()
                 JobRunner.Result.Retry -> Result.retry()
+                JobRunner.Result.NetworkNotAllowed -> {
+                    // Not a failed attempt: a new run, with the constraint in force, takes over.
+                    store.withLock { if (store.statusOf(id)?.phase in JobStore.IDLE) WorkScheduler(applicationContext).enqueueAfterCurrent(id) }
+                    Result.success()
+                }
                 is JobRunner.Result.Failed -> {
                     notifier.failed(id, title)
                     Result.failure()

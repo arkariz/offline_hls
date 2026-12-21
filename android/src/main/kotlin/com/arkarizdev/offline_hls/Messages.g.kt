@@ -429,7 +429,7 @@ enum class HlsJobPhase(val raw: Int) {
 /**
  * State of a job. [errorCode] is only set in [HlsJobPhase.failed]:
  * `url_expired`, `network`, `no_space`, `unsupported_protocol`,
- * `unexpected_content`, `mux_failed`, `internal`.
+ * `unexpected_content`, `mux_failed`, `save_failed`, `internal`.
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
@@ -442,7 +442,12 @@ data class HlsJobStatus (
   val totalIsEstimate: Boolean,
   val errorCode: String? = null,
   /** Absolute path of the finished file; set in [HlsJobPhase.done]. */
-  val outputPath: String? = null
+  val outputPath: String? = null,
+  /**
+   * `content://` URI of the finished gallery item; set in [HlsJobPhase.done]
+   * instead of [outputPath].
+   */
+  val outputUri: String? = null
 )
  {
   companion object {
@@ -454,7 +459,8 @@ data class HlsJobStatus (
       val totalIsEstimate = pigeonVar_list[4] as Boolean
       val errorCode = pigeonVar_list[5] as String?
       val outputPath = pigeonVar_list[6] as String?
-      return HlsJobStatus(id, phase, receivedBytes, totalBytes, totalIsEstimate, errorCode, outputPath)
+      val outputUri = pigeonVar_list[7] as String?
+      return HlsJobStatus(id, phase, receivedBytes, totalBytes, totalIsEstimate, errorCode, outputPath, outputUri)
     }
   }
   fun toList(): List<Any?> {
@@ -466,6 +472,7 @@ data class HlsJobStatus (
       totalIsEstimate,
       errorCode,
       outputPath,
+      outputUri,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -476,7 +483,7 @@ data class HlsJobStatus (
       return true
     }
     val other = other as HlsJobStatus
-    return MessagesPigeonUtils.deepEquals(this.id, other.id) && MessagesPigeonUtils.deepEquals(this.phase, other.phase) && MessagesPigeonUtils.deepEquals(this.receivedBytes, other.receivedBytes) && MessagesPigeonUtils.deepEquals(this.totalBytes, other.totalBytes) && MessagesPigeonUtils.deepEquals(this.totalIsEstimate, other.totalIsEstimate) && MessagesPigeonUtils.deepEquals(this.errorCode, other.errorCode) && MessagesPigeonUtils.deepEquals(this.outputPath, other.outputPath)
+    return MessagesPigeonUtils.deepEquals(this.id, other.id) && MessagesPigeonUtils.deepEquals(this.phase, other.phase) && MessagesPigeonUtils.deepEquals(this.receivedBytes, other.receivedBytes) && MessagesPigeonUtils.deepEquals(this.totalBytes, other.totalBytes) && MessagesPigeonUtils.deepEquals(this.totalIsEstimate, other.totalIsEstimate) && MessagesPigeonUtils.deepEquals(this.errorCode, other.errorCode) && MessagesPigeonUtils.deepEquals(this.outputPath, other.outputPath) && MessagesPigeonUtils.deepEquals(this.outputUri, other.outputUri)
   }
 
   override fun hashCode(): Int {
@@ -488,10 +495,91 @@ data class HlsJobStatus (
     result = 31 * result + MessagesPigeonUtils.deepHash(this.totalIsEstimate)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.errorCode)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.outputPath)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.outputUri)
     return result
   }
   override fun toString(): String {
-    return "HlsJobStatus(id=$id, phase=$phase, receivedBytes=$receivedBytes, totalBytes=$totalBytes, totalIsEstimate=$totalIsEstimate, errorCode=$errorCode, outputPath=$outputPath)"
+    return "HlsJobStatus(id=$id, phase=$phase, receivedBytes=$receivedBytes, totalBytes=$totalBytes, totalIsEstimate=$totalIsEstimate, errorCode=$errorCode, outputPath=$outputPath, outputUri=$outputUri)"
+  }
+}
+
+/**
+ * What `export` was asked to do. Exactly one of [outputPath] and
+ * [galleryPath] (with [galleryName]) is set.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class HlsExportRequest (
+  val id: String,
+  val url: String,
+  val headers: Map<String, String>,
+  /** Keep only the audio track (M4A) instead of the video (MP4). */
+  val audioOnly: Boolean,
+  /** Media playlist with the audio track, when it is separate. */
+  val audioUrl: String? = null,
+  val audioHeaders: Map<String, String>? = null,
+  val outputPath: String? = null,
+  val galleryPath: String? = null,
+  val galleryName: String? = null,
+  val notificationTitle: String? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): HlsExportRequest {
+      val id = pigeonVar_list[0] as String
+      val url = pigeonVar_list[1] as String
+      val headers = pigeonVar_list[2] as Map<String, String>
+      val audioOnly = pigeonVar_list[3] as Boolean
+      val audioUrl = pigeonVar_list[4] as String?
+      val audioHeaders = pigeonVar_list[5] as Map<String, String>?
+      val outputPath = pigeonVar_list[6] as String?
+      val galleryPath = pigeonVar_list[7] as String?
+      val galleryName = pigeonVar_list[8] as String?
+      val notificationTitle = pigeonVar_list[9] as String?
+      return HlsExportRequest(id, url, headers, audioOnly, audioUrl, audioHeaders, outputPath, galleryPath, galleryName, notificationTitle)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      id,
+      url,
+      headers,
+      audioOnly,
+      audioUrl,
+      audioHeaders,
+      outputPath,
+      galleryPath,
+      galleryName,
+      notificationTitle,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as HlsExportRequest
+    return MessagesPigeonUtils.deepEquals(this.id, other.id) && MessagesPigeonUtils.deepEquals(this.url, other.url) && MessagesPigeonUtils.deepEquals(this.headers, other.headers) && MessagesPigeonUtils.deepEquals(this.audioOnly, other.audioOnly) && MessagesPigeonUtils.deepEquals(this.audioUrl, other.audioUrl) && MessagesPigeonUtils.deepEquals(this.audioHeaders, other.audioHeaders) && MessagesPigeonUtils.deepEquals(this.outputPath, other.outputPath) && MessagesPigeonUtils.deepEquals(this.galleryPath, other.galleryPath) && MessagesPigeonUtils.deepEquals(this.galleryName, other.galleryName) && MessagesPigeonUtils.deepEquals(this.notificationTitle, other.notificationTitle)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.id)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.url)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.headers)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.audioOnly)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.audioUrl)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.audioHeaders)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.outputPath)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.galleryPath)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.galleryName)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.notificationTitle)
+    return result
+  }
+  override fun toString(): String {
+    return "HlsExportRequest(id=$id, url=$url, headers=$headers, audioOnly=$audioOnly, audioUrl=$audioUrl, audioHeaders=$audioHeaders, outputPath=$outputPath, galleryPath=$galleryPath, galleryName=$galleryName, notificationTitle=$notificationTitle)"
   }
 }
 
@@ -569,6 +657,11 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
       }
       131.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
+          HlsExportRequest.fromList(it)
+        }
+      }
+      132.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let {
           OfflineAssetInfo.fromList(it)
         }
       }
@@ -585,8 +678,12 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
         stream.write(130)
         writeValue(stream, value.toList())
       }
-      is OfflineAssetInfo -> {
+      is HlsExportRequest -> {
         stream.write(131)
+        writeValue(stream, value.toList())
+      }
+      is OfflineAssetInfo -> {
+        stream.write(132)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -602,6 +699,8 @@ interface OfflineHlsHostApi {
    * unchanged. No effect while that job is running.
    */
   fun exportMp4(id: String, url: String, headers: Map<String, String>, outputPath: String)
+  /** Starts a job for [request]. Same lifecycle as [exportMp4]. Android only. */
+  fun export(request: HlsExportRequest)
   /**
    * Starts a job that keeps the stream as HLS re-encrypted at rest instead of
    * an MP4. Same lifecycle as [exportMp4]. [expiresInMs] counts from
@@ -615,6 +714,18 @@ interface OfflineHlsHostApi {
    * when given (for example a freshly signed URL after `url_expired`).
    */
   fun resume(id: String, newUrl: String?)
+  /**
+   * Like [resume], with a new URL for the separate audio playlist too.
+   * Android only.
+   */
+  fun resumeExport(id: String, newUrl: String?, newAudioUrl: String?)
+  /**
+   * Restricts downloads to unmetered networks. Stored natively; applies at
+   * once to jobs that are not finished. Android only.
+   */
+  fun setUnmeteredOnly(enabled: Boolean)
+  /** The stored value; false by default. Android only. */
+  fun isUnmeteredOnly(): Boolean
   /**
    * Stops the job and deletes its segments and records. A finished output
    * file is not touched. Safe for unknown ids.
@@ -662,6 +773,24 @@ interface OfflineHlsHostApi {
             val outputPathArg = args[3] as String
             val wrapped: List<Any?> = try {
               api.exportMp4(idArg, urlArg, headersArg, outputPathArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.export$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val requestArg = args[0] as HlsExportRequest
+            val wrapped: List<Any?> = try {
+              api.export(requestArg)
               listOf(null)
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)
@@ -721,6 +850,59 @@ interface OfflineHlsHostApi {
             val wrapped: List<Any?> = try {
               api.resume(idArg, newUrlArg)
               listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.resumeExport$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as String
+            val newUrlArg = args[1] as String?
+            val newAudioUrlArg = args[2] as String?
+            val wrapped: List<Any?> = try {
+              api.resumeExport(idArg, newUrlArg, newAudioUrlArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.setUnmeteredOnly$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val enabledArg = args[0] as Boolean
+            val wrapped: List<Any?> = try {
+              api.setUnmeteredOnly(enabledArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.offline_hls.OfflineHlsHostApi.isUnmeteredOnly$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.isUnmeteredOnly())
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)
             }
