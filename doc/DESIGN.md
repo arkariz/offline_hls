@@ -1,13 +1,14 @@
 # offline_hls — design
 
-Status: v0.2 scope. Android supports everything below. iOS supports the encrypted local HLS form only
-(see [iOS](#ios)); `exportMp4` throws `UnsupportedError` there. Other platforms throw at runtime.
+Status: v0.3 scope. Android supports everything below. iOS supports the encrypted local HLS form only
+(see [iOS](#ios)); `exportMp4`, `export` and the unmetered setting throw `UnsupportedError` there. Other platforms throw at runtime.
 
 ## What it is
 
 A Flutter plugin that downloads an HLS stream for offline use **without FFmpeg**, in one of two forms:
 
-1. **MP4 export** — a single portable `.mp4` file (share, edit, open in other apps).
+1. **Export** — a single portable `.mp4`, or an `.m4a` with only the audio, as a file or as an item
+   in the shared media collection (share, edit, open in other apps).
 2. **Encrypted local HLS** — segments kept as HLS, re-encrypted at rest with a per-asset key that is
    wrapped by the Android Keystore, with an optional expiry. Played back through a loopback HTTP
    server so any HLS player (e.g. `video_player`) can use it.
@@ -15,7 +16,7 @@ A Flutter plugin that downloads an HLS stream for offline use **without FFmpeg**
 Both forms share one download engine: background (WorkManager), resumable per segment, and safe
 across process death.
 
-## Implementation notes (v0.2)
+## Implementation notes
 
 - The encrypted form supports **MPEG-TS segments only**. A playlist with
   `#EXT-X-MAP` (fMP4) fails with `unsupported_protocol` in that mode; MP4
@@ -28,13 +29,15 @@ across process death.
   (`/<token>/<sha256(id)>/…`), so ids with any characters are safe in a URL and
   nothing needs percent-decoding.
 - The engine seam is `SegmentSink` (ordered, decrypted segments) and
-  `JobOutput`; `JobSpec.kind` selects `Mp4Output` or `EncryptedHlsOutput`.
+  `JobOutput`; `outputFor` picks `Mp4Output`, `GalleryOutput` or `EncryptedHlsOutput` from the
+  `JobSpec`. A spec written by 0.2.0 has none of the newer fields and reads as a plain MP4 export.
 
-## Non-goals (v0.2)
+## Non-goals
 
 - **DRM content (Widevine, FairPlay).** It cannot be remuxed or re-encrypted by an app. Use the
   player's own offline support (Media3 `DownloadService`, `AVAssetDownloadTask`) for that.
-- DASH, MP4 export on iOS, prefetch for feeds, subtitles and alternate audio tracks, storage quotas. Possible later.
+- DASH, exports on iOS, prefetch for feeds, subtitles, choosing among alternate audio
+  tracks (the app passes the playlist it wants), storage quotas. Possible later.
 - Transcoding. Output is a remux of the source codecs; nothing is re-encoded.
 
 ## Engine
@@ -43,7 +46,7 @@ across process death.
 Dart API ──Pigeon──► OfflineHlsPlugin ──► WorkManager job ──► HlsDownloader
                                                              │  playlist → segments (resume per segment,
                                                              │  AES-128 source decrypt, TS continuity check)
-                                                             ├─► MP4:  MediaExtractor + MediaMuxer → file
+                                                             ├─► MP4/M4A:  MediaExtractor + MediaMuxer → file or MediaStore
                                                              └─► HLS:  re-encrypt segments + rewritten playlist
 JobStore (JSON on disk) records the spec and completed segments, so a new process resumes where the
 old one died. Status reaches Dart through Pigeon.
@@ -55,10 +58,69 @@ old one died. Status reaches Dart through Pigeon.
 |---|---|
 | Connection drops mid-segment | Retry that segment with backoff; completed segments are never fetched again |
 | Process killed | WorkManager reschedules; JobStore restores progress |
+| Network not allowed (metered, with unmetered only) | Checked before every request; the job waits in `waitingNetwork` and a new worker with the current constraint takes over |
 | URL expired (403/410) | Job fails with `url_expired`; the app calls `resume(id, newUrl)`. The first segment of the new URL is compared with the stored one so two renditions are never mixed |
 | Truncated / wrong-length segment | Rejected and refetched, never appended |
 | Source is AES-128 | Decrypted during download (key fetched once per key URI) |
 | Source uses SAMPLE-AES or a KEYFORMAT other than identity | Fails with `unsupported_protocol` (that is DRM territory) |
+
+## Exports
+
+### Discontinuities
+
+`#EXT-X-DISCONTINUITY` starts a new **period**: the source clock may jump, usually back to zero.
+`MediaExtractor` over the whole stream then loses frames, so the byte offset where each period starts
+is kept in the resume state (`hls-state.json`) and every period is read by its own extractor.
+`Timeline` places a period after the longer track of the one before it and shifts audio and video by
+the **same** amount, so their distance inside a period is the source's. A track may therefore have a
+gap of a few milliseconds at a boundary; nothing is dropped or stretched.
+
+- All periods must have the same codec settings, because an MP4 track has one sample description
+  here. Otherwise the job fails with `mux_failed`. The same goes for a clock that steps back
+  without the tag.
+- `MediaExtractor` hides facts that sync depends on, so the engine reads them from the bytes:
+  `TsProbe` the start times and the last video frame of an MPEG-TS period (the extractor clamps
+  early times to zero and drops that frame), `Fmp4Probe` the fragment start times (ignored on
+  Android 10).
+- State written by 0.2.0 has no periods. The playlist is loaded again, and the download starts over
+  only if it had already passed a discontinuity.
+
+### Separate audio playlist
+
+A second `HlsDownloader` works in `audio/` inside the job directory, at the same time and under the
+same worker, claim and status. Received bytes are the sum; the total stays unknown until both parts
+have an estimate. The audio has its own URL and headers, and either URL can be renewed alone. Segments
+of bare AAC (`.aac`, or an ID3 tag first) are refused with `unsupported_protocol`: their timing
+against the video is not in a form `MediaExtractor` reads.
+
+### Gallery
+
+The worker writes straight into a MediaStore item, without a storage permission:
+
+1. A random token is written to `gallery.json` in the job directory.
+2. The item is inserted with `IS_PENDING = 1`, its final name, and the token in `TITLE`.
+3. Its URI is added to `gallery.json`, the media is written, then `IS_PENDING` is cleared.
+4. The job becomes `done` with the URI, and the job directory is reduced to the status.
+
+After a process death `gallery.json` tells what happened. A pending item, found by URI or by token if
+the process died between 2 and 3, is deleted and written again. An item that is no longer pending is
+the finished result and is adopted, not made twice. Publishing happens only while the worker still
+owns the job, so pause and remove cannot race with it. When a job is removed or gets another target,
+`gallery.json` moves to `offline_hls_jobs_orphans` and the item is cleaned up from there, also after
+a restart.
+
+### Unmetered only
+
+One setting for all jobs, kept in `SharedPreferences`, default off. It is enforced twice: as the
+WorkManager constraint (`UNMETERED` instead of `CONNECTED`), and before every request, because the
+default network can change under a running worker. Changing it takes waiting and downloading jobs from
+their worker and enqueues them with the new constraint; paused jobs stay paused, and a job that is
+already writing its file keeps running. Committed segments are kept, those in flight are fetched again.
+
+### Notification title
+
+`notificationTitle`, else the gallery display name, the output file name, or the id for encrypted
+saves. Like URLs and headers it is never logged, and it is deleted with the spec when the job is done.
 
 ## Encrypted local HLS
 
@@ -88,13 +150,18 @@ session token while playback is running. It is not DRM. Expiry is checked agains
 ## Testing
 
 - **JVM unit tests** (Gradle, no emulator): playlist parsing, TS continuity, resume, JobStore, the
-  loopback server, encryption round trip.
+  loopback server, encryption round trip, periods and timeline, separate audio, the gallery with a fake
+  MediaStore that "dies" at each step, the network setting.
 - **Chaos tests** (JVM): a local fault-injecting HTTP server drops connections mid-segment, returns
   403 then accepts a refreshed URL, serves truncated segments, throttles bandwidth, and the job is
   cancelled mid-download and restarted from JobStore in a fresh engine instance. Assertion: the
   downloaded media bytes equal the reference stream byte-for-byte, and no completed segment is fetched
   twice.
-- **Device-only** (run locally, not in CI): MP4 remux with MediaMuxer, Keystore wrapping, real process
+- **Instrumented tests** (`android/src/androidTest`, run locally): the remux compared with reference
+  timestamps of the fixtures (frame counts, order, distance between audio and video, decoded frames),
+  and the real MediaStore. `tool/make_fixtures.sh` regenerates the fixtures with FFmpeg, which is a
+  development tool here and not a dependency.
+- **Device-only** (run locally, not in CI): Keystore wrapping, real process
   kill via `adb`, and the benchmark in `tool/bench/`.
 
 ## iOS

@@ -1,3 +1,45 @@
+## 0.3.0
+
+Everything new here is Android only and throws `UnsupportedError` on iOS.
+Existing calls keep working, and jobs started by 0.2.0 continue after the
+update.
+
+**Added**
+
+- `export`: like `exportMp4`, with more choices.
+  - `media: HlsMedia.audio` keeps only the audio track, as an `.m4a`. AAC is
+    copied, not re-encoded. Works with MPEG-TS and fMP4 (`#EXT-X-MAP`)
+    segments.
+  - `audio: HlsAudioSource(url)` adds the audio track from a second media
+    playlist. Both playlists are one job: one progress, one pause, resume and
+    remove. `resume` takes `newAudioUrl` for an expired audio URL.
+  - `target: HlsExportTarget.gallery(...)` saves to the shared media
+    collection without a storage permission. `HlsJobStatus.outputUri` is the
+    `content://` URI of the finished item. An interrupted, paused or removed
+    job leaves no half-written item and no second copy.
+  - `notificationTitle` sets the name shown in the job's notifications.
+- `setUnmeteredOnly` and `isUnmeteredOnly`: download only on unmetered
+  networks. Applies to all jobs, encrypted saves included, takes effect at
+  once, and is remembered. Off by default.
+- `HlsErrorCode.saveFailed`: the finished media could not be saved to the
+  gallery.
+
+**Changed**
+
+- `waitingNetwork` also covers a metered connection while
+  `setUnmeteredOnly(true)` is in force.
+- A stream whose parts cannot be joined in one MP4 (the codec settings change
+  at an `#EXT-X-DISCONTINUITY`, or the clock jumps back without one) now fails
+  with `mux_failed`. Before, the job ended `done` with a broken file.
+
+**Fixed**
+
+- MP4 export of a stream with `#EXT-X-DISCONTINUITY`: when the clock started
+  again, frames were lost and the picture and sound drifted apart. The parts
+  now follow each other, each with its original distance between audio and
+  video.
+- MP4 export lost the last video frame of MPEG-TS streams.
+
 ## 0.2.0
 
 **Added**

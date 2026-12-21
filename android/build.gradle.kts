@@ -1,5 +1,5 @@
 group = "com.arkarizdev.offline_hls"
-version = "0.2.0"
+version = "0.3.0"
 
 buildscript {
     val kotlinVersion = "2.4.0"

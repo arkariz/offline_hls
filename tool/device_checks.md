@@ -1,9 +1,9 @@
 # Device-only checks
 
 The JVM tests cover the download engine up to the stream that is handed to the
-remux step. Three things cannot run on the JVM and have to be checked on a real
-device (or an emulator): the `MediaMuxer` remux, killing the process for real,
-and the foreground notification. Run these locally; CI does not.
+remux step. Some things cannot run on the JVM and have to be checked on a real
+device (or an emulator): the `MediaMuxer` remux, the real MediaStore, killing
+the process for real, network changes, and the foreground notification. Run these locally; CI does not.
 
 Replace `<serial>` with the output of `adb devices`. The example app's package
 is `com.arkarizdev.offline_hls_example`. The flutter SDK used by this repository
@@ -129,7 +129,75 @@ same URL without the token or with a wrong one
 (`adb shell "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<port>/x/y/index.m3u8"`,
 if `curl` exists on the image): expect 404.
 
-## 6. JVM suite for reference
+## 6. Gallery and audio export
+
+In the example, tap **Save to gallery**, then **Save audio** when it is done.
+Expect `output: content://media/...` in the status, the video in the gallery
+app and the audio in a music app, without a permission dialog.
+
+```bash
+adb -s <serial> shell ls -la /sdcard/Movies/offline_hls /sdcard/Music/offline_hls
+adb -s <serial> pull /sdcard/Movies/offline_hls/bipbop.mp4 /tmp/gallery.mp4
+```
+
+There must be one file per finished job and no `.pending-*` file. Compare the
+result with the source instead of only playing it. Count the packets of both,
+and compare the distance between the first video and the first audio time:
+
+```bash
+for t in v a; do ffprobe -v error -select_streams $t -count_packets \
+  -show_entries stream=nb_read_packets,start_time,duration -of csv=p=0 /tmp/gallery.mp4; done
+```
+
+**Process death while saving.** Use a stream of several minutes, tap **Save to
+gallery**, press home, and kill the process as in check 3 once
+`no_backup/offline_hls_jobs/*/gallery.json` exists. While the process is dead
+there may be a `.pending-*` file (an empty file on Android 10). When the job
+is done there must be exactly one item and no pending one.
+
+**Separate audio.** Run the example with a video playlist that has no sound
+and its audio playlist, for example Apple's fMP4 stream:
+
+```bash
+B=https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4
+flutter run -d <serial> --dart-define=OFFLINE_HLS_STREAM=$B/v2/prog_index.m3u8 \
+  --dart-define=OFFLINE_HLS_AUDIO=$B/a1/prog_index.m3u8
+```
+
+Expect 18000 video and 28127 audio packets, with the first picture 77 ms after
+the first sound.
+
+**Notification.** Grant the notification permission. The progress and the
+finished notification show `Bipbop example`.
+
+## 7. Unmetered networks only
+
+Needs mobile data and Wi-Fi. Start a long download on Wi-Fi with **Unmetered
+networks only** on, then:
+
+1. `adb -s <serial> shell svc wifi disable`. The phase becomes
+   `waitingNetwork` although mobile data works, and the byte count stands
+   still.
+2. Force-stop and reopen the app: the switch is still on.
+3. Turn the switch off: the download continues on mobile data from where it
+   was. Turn it on again while it runs: back to `waitingNetwork`.
+4. `adb -s <serial> shell svc wifi enable`: the job finishes without a tap.
+
+## 8. Automated tests on a device
+
+```bash
+cd example/android
+./gradlew :offline_hls:connectedDebugAndroidTest
+```
+
+These check the remux against reference timestamps (discontinuities, separate
+audio, audio only) and the real MediaStore. Run them on Android 10 and on a
+recent version; their extractors behave differently.
+
+Repeat checks 1, 2 and 6 with a release build (`flutter build apk --release`),
+and run `tool/check_release_dex.sh` on it.
+
+## 9. JVM suite for reference
 
 ```bash
 cd example/android
