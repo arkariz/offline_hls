@@ -3,9 +3,8 @@ description: >-
   Background, resumable HLS downloads, exported to a single MP4 without FFmpeg
   (Android) or kept as encrypted local HLS (Android and iOS). Survives process
   death and expired URLs.
-version: 0.1.0
+version: 0.2.0
 repository: https://github.com/arkariz/offline_hls
-publish_to: none
 
 environment:
   sdk: ^3.13.4

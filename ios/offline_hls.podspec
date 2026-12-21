@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'offline_hls'
-  s.version          = '0.1.0'
+  s.version          = '0.2.0'
   s.summary          = 'Background, resumable HLS downloads with encrypted local HLS playback.'
   s.description      = <<-DESC
 Background, resumable HLS downloads kept as encrypted local HLS.

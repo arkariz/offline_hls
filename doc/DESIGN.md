@@ -1,6 +1,6 @@
 # offline_hls — design
 
-Status: v0.1 scope. Android supports everything below. iOS supports the encrypted local HLS form only
+Status: v0.2 scope. Android supports everything below. iOS supports the encrypted local HLS form only
 (see [iOS](#ios)); `exportMp4` throws `UnsupportedError` there. Other platforms throw at runtime.
 
 ## What it is
@@ -15,7 +15,7 @@ A Flutter plugin that downloads an HLS stream for offline use **without FFmpeg**
 Both forms share one download engine: background (WorkManager), resumable per segment, and safe
 across process death.
 
-## Implementation notes (v0.1)
+## Implementation notes (v0.2)
 
 - The encrypted form supports **MPEG-TS segments only**. A playlist with
   `#EXT-X-MAP` (fMP4) fails with `unsupported_protocol` in that mode; MP4
@@ -30,7 +30,7 @@ across process death.
 - The engine seam is `SegmentSink` (ordered, decrypted segments) and
   `JobOutput`; `JobSpec.kind` selects `Mp4Output` or `EncryptedHlsOutput`.
 
-## Non-goals (v0.1)
+## Non-goals (v0.2)
 
 - **DRM content (Widevine, FairPlay).** It cannot be remuxed or re-encrypted by an app. Use the
   player's own offline support (Media3 `DownloadService`, `AVAssetDownloadTask`) for that.

@@ -307,7 +307,7 @@ responses, expiring URLs and throttling bandwidth on purpose.
 
 ## Project status
 
-Version 0.1. The API may still change.
+Version 0.2. The API may still change.
 
 - Android has been checked by hand on an Android 17 emulator, an Android 10
   emulator and a Xiaomi POCO F4 (Android 14). To repeat the checks on your
