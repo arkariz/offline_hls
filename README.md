@@ -338,7 +338,7 @@ cd ios && xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
 ```
 
 The design, the storage format and the test plan are in
-[`docs/DESIGN.md`](https://github.com/arkariz/offline_hls/blob/main/docs/DESIGN.md).
+[`doc/DESIGN.md`](https://github.com/arkariz/offline_hls/blob/main/doc/DESIGN.md).
 Regenerate the platform channel code with
 `dart run pigeon --input pigeons/offline_hls_api.dart`.
 
