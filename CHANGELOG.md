@@ -1,6 +1,6 @@
 ## 0.3.0
 
-Everything new here is Android only and throws `UnsupportedError` on iOS.
+The features added here are Android only and throw `UnsupportedError` on iOS.
 Existing calls keep working, and jobs started by 0.2.0 continue after the
 update.
 
@@ -26,6 +26,10 @@ update.
 
 **Changed**
 
+- iOS: the plugin is available through Swift Package Manager only; the
+  CocoaPods podspec is gone. Swift Package Manager is on by default in every
+  Flutter version this package supports. Apps that turned it off have to turn
+  it on again.
 - `waitingNetwork` also covers a metered connection while
   `setUnmeteredOnly(true)` is in force.
 - A stream whose parts cannot be joined in one MP4 (the codec settings change

@@ -121,8 +121,10 @@ shown next to them is `notificationTitle` of `export`.
    </dict>
    ```
 
-Nothing else is needed. You don't have to change your `AppDelegate` for
-background downloads. Source streams must be HTTPS.
+Nothing else is needed. The plugin is added through Swift Package Manager,
+which Flutter uses by default; it has no CocoaPods podspec, so don't turn Swift
+Package Manager off in your app. You don't have to change your `AppDelegate`
+for background downloads. Source streams must be HTTPS.
 
 ## Quick start
 
