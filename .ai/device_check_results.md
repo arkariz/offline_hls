@@ -302,3 +302,31 @@ an expired asset leaves a marker). JVM suite: 95 tests pass.
   same id again after Remove worked.
 
 This closes the two items left as they were in the previous section.
+
+## 2026-12-21, 0.3.0 export features
+
+API 29 and API 37 emulators only. **No physical phone was connected.**
+
+- JVM: 130 tests pass. Dart: 17 tests pass, analyzer clean. iOS: simulator
+  build and XCTest suite pass.
+- Instrumented (`RemuxTest`, `MediaStoreGalleryTest`): 16 of 16 on both.
+- Release build with R8, Apple's fMP4 stream with separate audio, to the
+  gallery: 18000 of 18000 video and 28127 of 28127 audio packets on both.
+  The source has the first picture 77.3 ms after the first sound; decoded with
+  AVFoundation both results have it at 77.3 to 77.4 ms. (`ffprobe` reports 0
+  and 10.6 ms because it does not apply the edit list to the reordered frames
+  the same way.) Audio only: 28127 packets. `check_release_dex.sh` passes.
+- 41 joined periods, 404 s, over a local server, `kill -9` once while
+  downloading and once while writing the gallery item: `done` without
+  reopening the app, one item, no pending one, 12108 video and 17437 audio
+  packets, which is exactly the source.
+- Unmetered only: Wi-Fi off with mobile data on went to `waitingNetwork` and
+  the byte count stood still; the switch survived a force-stop; off and on
+  while running took effect at once; finished after Wi-Fi came back. 210
+  requests for 202 segments: the 8 extra were in flight at an interruption.
+- Notification (API 29): "Download finished / Bipbop example". No URL or title
+  in logcat.
+
+Not tested: a physical phone, real streams with a discontinuity (only
+synthetic ones), real signed URLs that expire for a separate audio playlist
+(covered by JVM tests), the speed of the new remux on a large file.
