@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:offline_hls/offline_hls.dart';
@@ -13,11 +14,17 @@ final _streamUrl = Uri.parse(
       : 'https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/gear1/prog_index.m3u8',
 );
 
+/// Media playlist of a separate audio track for the gallery buttons, set with
+/// `--dart-define=OFFLINE_HLS_AUDIO=<url>`.
+const _audioUrl = String.fromEnvironment('OFFLINE_HLS_AUDIO');
+
 /// Set by `tool/bench/run_bench.sh`: log every status so the benchmark can time the job.
 const _bench = bool.fromEnvironment('OFFLINE_HLS_BENCH');
 
 const _jobId = 'bipbop';
 const _encryptedId = 'bipbop-encrypted';
+const _galleryId = 'bipbop-gallery';
+const _ids = {_jobId, _encryptedId, _galleryId};
 
 void main() => runApp(const ExampleApp());
 
@@ -44,22 +51,28 @@ class ExportPage extends StatefulWidget {
 class _ExportPageState extends State<ExportPage> {
   final _hls = OfflineHls.instance;
   HlsJobStatus? _status;
+  bool _unmeteredOnly = false;
   StreamSubscription<HlsJobStatus>? _subscription;
 
   @override
   void initState() {
     super.initState();
     _subscription = _hls.statusStream
-        .where((s) => s.id == _jobId || s.id == _encryptedId)
+        .where((s) => _ids.contains(s.id))
         .listen((s) {
       if (_bench) debugPrint('offline_hls_bench ${s.phase.name} ${s.receivedBytes}');
       setState(() => _status = s);
     });
     // The job may have been started by an earlier run of the app.
     _hls.jobs().then((jobs) {
-      final mine = jobs.where((j) => j.id == _jobId || j.id == _encryptedId);
+      final mine = jobs.where((j) => _ids.contains(j.id));
       if (mounted && mine.isNotEmpty) setState(() => _status = mine.first);
     });
+    if (Platform.isAndroid) {
+      _hls.isUnmeteredOnly().then((v) {
+        if (mounted) setState(() => _unmeteredOnly = v);
+      });
+    }
   }
 
   @override
@@ -86,6 +99,28 @@ class _ExportPageState extends State<ExportPage> {
       );
     } on OfflineHlsException catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  Future<void> _saveToGallery(HlsMedia media) async {
+    final audio = media == HlsMedia.audio;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _hls.export(
+        id: _galleryId,
+        url: audio && _audioUrl.isNotEmpty ? Uri.parse(_audioUrl) : _streamUrl,
+        audio: audio || _audioUrl.isEmpty
+            ? null
+            : HlsAudioSource(Uri.parse(_audioUrl)),
+        media: media,
+        target: HlsExportTarget.gallery(
+          relativePath: audio ? 'Music/offline_hls' : 'Movies/offline_hls',
+          displayName: 'bipbop',
+        ),
+        notificationTitle: 'Bipbop example',
+      );
+    } on UnsupportedError catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message ?? '$e')));
     }
   }
 
@@ -126,6 +161,16 @@ class _ExportPageState extends State<ExportPage> {
             ),
             const SizedBox(height: 8),
             Text(status == null ? 'No job yet' : status.toString()),
+            if (Platform.isAndroid)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Unmetered networks only'),
+                value: _unmeteredOnly,
+                onChanged: (v) async {
+                  await _hls.setUnmeteredOnly(v);
+                  if (mounted) setState(() => _unmeteredOnly = v);
+                },
+              ),
             const SizedBox(height: 16),
             Wrap(
               spacing: 8,
@@ -133,6 +178,16 @@ class _ExportPageState extends State<ExportPage> {
                 FilledButton(
                   onPressed: running ? null : _start,
                   child: const Text('Export MP4'),
+                ),
+                FilledButton(
+                  onPressed:
+                      running ? null : () => _saveToGallery(HlsMedia.video),
+                  child: const Text('Save to gallery'),
+                ),
+                FilledButton(
+                  onPressed:
+                      running ? null : () => _saveToGallery(HlsMedia.audio),
+                  child: const Text('Save audio'),
                 ),
                 FilledButton.tonal(
                   onPressed: running ? null : _saveEncrypted,
