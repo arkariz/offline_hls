@@ -192,7 +192,5 @@ store generations, and end-to-end downloads against an in-process `NWListener` H
 default `URLSession`: master → AES-128 source → ready asset → segments served and decrypted equal
 the source; resume in a new store/engine over the same files without fetching finished segments;
 resume with a new URL for the same and for another stream; retry of broken answers; refusal of
-SAMPLE-AES, fMP4 and HTML. **Not covered by automated tests or run on a device:** the system
-relaunching the app for background events, the completion-handler path, device lock, and force
-quit. The example app was run once on a simulator (download, `AVPlayer` playback, kill and
-relaunch in the middle of a download).
+SAMPLE-AES, fMP4 and HTML. **Not covered by automated tests:** the system relaunching the
+app for background events, the completion-handler path, device lock, and force quit.
