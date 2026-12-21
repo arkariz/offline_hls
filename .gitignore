@@ -34,3 +34,6 @@ migrate_working_dir/
 
 # Gradle build output
 **/build/
+
+# FVM Version Cache
+.fvm/
